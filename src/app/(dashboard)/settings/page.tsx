@@ -23,6 +23,7 @@ import {
 import { INDIAN_STATES, LABEL_TEMPLATES, PAYMENT_METHOD_LABELS } from "@/constants";
 import { printerAdapter } from "@/services/hardware/printerAdapter";
 import { formatDateTime } from "@/utils/format";
+import { MAX_BILL_DISCOUNT_PERCENT } from "@/utils/gst";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
@@ -432,18 +433,14 @@ export default function SettingsPage() {
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 border-t border-border pt-4">
                   <div className="space-y-1.5">
-                    <Label>Cashier Self-Approved Discount Limit (%)</Label>
+                    <Label>Cashier Bill Discount Limit (%)</Label>
                     <Input
                       type="number"
-                      min={0}
-                      max={100}
-                      value={form.cashierMaxDiscountPercent}
-                      onChange={(e) =>
-                        setForm({ ...form, cashierMaxDiscountPercent: Number(e.target.value) })
-                      }
+                      value={MAX_BILL_DISCOUNT_PERCENT}
+                      disabled
                     />
                     <p className="text-[11px] text-muted-foreground">
-                      Discounts above this threshold require Manager/Owner PIN authorization in POS.
+                      POS rejects percentage bill discounts above this fixed limit.
                     </p>
                   </div>
                   <div className="flex items-end">

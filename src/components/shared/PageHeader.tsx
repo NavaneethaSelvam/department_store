@@ -21,7 +21,7 @@ export function PageHeader({ title, description, breadcrumbs, actions }: PageHea
     <div className="mb-5 flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between no-print">
       <div className="space-y-1">
         {breadcrumbs && breadcrumbs.length > 0 && (
-          <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm text-muted-foreground">
+          <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Link href="/dashboard" className="hover:text-foreground">
               Home
             </Link>
@@ -39,10 +39,10 @@ export function PageHeader({ title, description, breadcrumbs, actions }: PageHea
             ))}
           </nav>
         )}
-        <h1 className="text-[26px] font-bold leading-tight tracking-tight text-foreground sm:text-[30px]">
+        <h1 className="font-display text-[26px] font-bold leading-tight tracking-tight text-foreground sm:text-[28px]">
           {title}
         </h1>
-        {description && <p className="text-sm leading-relaxed text-muted-foreground sm:text-[15px]">{description}</p>}
+        {description && <p className="text-[13px] leading-relaxed text-muted-foreground">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>

@@ -43,7 +43,7 @@ export function Modal({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 no-print">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
         onClick={onClose}
@@ -58,7 +58,7 @@ export function Modal({
         )}
       >
         {(title || description) && (
-          <div className="flex items-start justify-between border-b border-border px-6 py-4">
+          <div className="no-print flex items-start justify-between border-b border-border px-6 py-4">
             <div>
               {title && <h2 className="text-xl font-semibold text-foreground">{title}</h2>}
               {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}

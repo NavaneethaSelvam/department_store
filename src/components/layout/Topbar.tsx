@@ -1,3 +1,4 @@
+
 "use client";
 
 import * as React from "react";
@@ -16,14 +17,22 @@ import {
   User as UserIcon,
 } from "lucide-react";
 import { format } from "date-fns";
+
 import { usePosStore } from "@/store/usePosStore";
 import { getSellableItems } from "@/utils/barcode";
 import { formatCurrency } from "@/utils/format";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { StoreBrand } from "@/components/layout/StoreBrand";
 
-export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => void }) {
+interface TopbarProps {
+  sidebarOpen: boolean;
+  onMenuClick: () => void;
+}
+
+export function Topbar({ sidebarOpen, onMenuClick }: TopbarProps) {
   const router = useRouter();
+
   const currentUser = usePosStore((s) => s.getCurrentUser());
   const users = usePosStore((s) => s.users);
   const roles = usePosStore((s) => s.roles);
@@ -41,34 +50,54 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
   const [notifOpen, setNotifOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
 
-  const sellables = React.useMemo(() => getSellableItems(products), [products]);
+  const sellables = React.useMemo(
+    () => getSellableItems(products),
+    [products]
+  );
 
   const lowStockItems = React.useMemo(
     () =>
       sellables.filter(
-        (s) => s.status === "ACTIVE" && s.currentStock > 0 && s.currentStock <= s.minStock
+        (s) =>
+          s.status === "ACTIVE" &&
+          s.currentStock > 0 &&
+          s.currentStock <= s.minStock
       ),
     [sellables]
   );
 
   const outOfStockItems = React.useMemo(
-    () => sellables.filter((s) => s.status === "ACTIVE" && s.currentStock === 0),
+    () =>
+      sellables.filter(
+        (s) => s.status === "ACTIVE" && s.currentStock === 0
+      ),
     [sellables]
   );
 
   const expiringItems = React.useMemo(() => {
     const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() + settings.expiryAlertDays);
+
     return sellables.filter(
-      (s) => s.expiryTracking && s.expiryDate && new Date(s.expiryDate) <= cutoff
+      (s) =>
+        s.expiryTracking &&
+        s.expiryDate &&
+        new Date(s.expiryDate) <= cutoff
     );
   }, [sellables, settings.expiryAlertDays]);
 
-  const totalAlerts = lowStockItems.length + outOfStockItems.length + expiringItems.length;
+  const totalAlerts =
+    lowStockItems.length +
+    outOfStockItems.length +
+    expiringItems.length;
 
   const searchResults = React.useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return { products: [], invoices: [], customers: [] };
+
+    if (!q) {
+      return { products: [], invoices: [], customers: [] };
+    }
+
     return {
       products: sellables
         .filter(
@@ -78,6 +107,7 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
             p.barcode.toLowerCase().includes(q)
         )
         .slice(0, 5),
+
       invoices: invoices
         .filter(
           (inv) =>
@@ -85,9 +115,12 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
             inv.customerName.toLowerCase().includes(q)
         )
         .slice(0, 4),
+
       customers: customers
         .filter(
-          (c) => c.name.toLowerCase().includes(q) || c.mobile.includes(q)
+          (c) =>
+            c.name.toLowerCase().includes(q) ||
+            c.mobile.includes(q)
         )
         .slice(0, 3),
     };
@@ -96,115 +129,134 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
   const todayFormatted = format(new Date(), "EEE, dd MMM yyyy");
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-border bg-card px-4 sm:px-6 no-print">
-      <div className="flex flex-1 items-center gap-3">
-        <button
-          type="button"
-          onClick={onOpenMobileSidebar}
-          className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground lg:hidden"
-          aria-label="Open menu"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
+    <header
+      className={`no-print sticky top-0 z-30 flex min-h-16 w-full min-w-0 items-center gap-3 border-b border-border bg-card px-3 py-2 lg:h-16 lg:min-h-0 lg:py-0 ${
+        sidebarOpen
+          ? "md:pl-0 lg:pr-4"
+          : "md:pl-3 md:pr-3 lg:px-4"
+      }`}
+    >
 
-        {/* Global Search */}
-        <div className="relative w-full max-w-lg">
-          <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onFocus={() => setSearchFocused(true)}
-            onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
-            placeholder="Global search: product, SKU, barcode, invoice, customer..."
-            className="h-10 w-full rounded-md border border-input bg-background pl-9 pr-3.5 text-base text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring"
-          />
-          {searchFocused && query.trim().length > 0 && (
-            <div className="absolute left-0 right-0 top-11 z-50 max-h-96 overflow-y-auto rounded-lg border border-border bg-popover p-2.5 shadow-xl">
-              {searchResults.products.length === 0 &&
-              searchResults.invoices.length === 0 &&
-              searchResults.customers.length === 0 ? (
-                <p className="px-3 py-5 text-center text-sm text-muted-foreground">
-                  No matching records found for &quot;{query}&quot;
-                </p>
-              ) : (
-                <div className="space-y-3 text-[15px]">
-                  {searchResults.products.length > 0 && (
-                    <div>
-                      <p className="px-2 py-1 text-xs font-semibold uppercase text-muted-foreground">
-                        Products &amp; Barcodes
-                      </p>
-                      {searchResults.products.map((p) => (
-                        <Link
-                          key={p.key}
-                          href={`/barcode/search?q=${encodeURIComponent(p.barcode)}`}
-                          className="flex items-center justify-between rounded-md px-2.5 py-2 hover:bg-accent"
-                        >
-                          <div>
-                            <p className="font-medium text-foreground">
-                              {p.name} {p.variantLabel ? `(${p.variantLabel})` : ""}
-                            </p>
-                            <p className="text-sm text-muted-foreground">
-                              SKU: {p.sku} · Barcode: {p.barcode}
-                            </p>
-                          </div>
-                          <span className="font-semibold tabular-nums">
-                            {formatCurrency(p.sellingPrice, settings.currencySymbol)}
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                  {searchResults.invoices.length > 0 && (
-                    <div>
-                      <p className="px-2 py-1 text-xs font-semibold uppercase text-muted-foreground">
-                        GST Invoices
-                      </p>
-                      {searchResults.invoices.map((inv) => (
-                        <Link
-                          key={inv.id}
-                          href={`/gst/details?invoice=${encodeURIComponent(inv.invoiceNumber)}`}
-                          className="flex items-center justify-between rounded-md px-2.5 py-2 hover:bg-accent"
-                        >
-                          <span>
-                            {inv.invoiceNumber} — {inv.customerName}
-                          </span>
-                          <span className="font-semibold tabular-nums">
-                            {formatCurrency(inv.grandTotal, settings.currencySymbol)}
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                  {searchResults.customers.length > 0 && (
-                    <div>
-                      <p className="px-2 py-1 text-xs font-semibold uppercase text-muted-foreground">
-                        Customers
-                      </p>
-                      {searchResults.customers.map((c) => (
-                        <Link
-                          key={c.id}
-                          href="/customers"
-                          className="flex items-center justify-between rounded-md px-2.5 py-2 hover:bg-accent"
-                        >
-                          <span>{c.name}</span>
-                          <span className="text-sm text-muted-foreground">{c.mobile}</span>
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+      {/* Store Branding - Only when sidebar is closed */}
+      {!sidebarOpen && (
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onMenuClick}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            aria-label="Open menu"
+            aria-expanded={false}
+            title="Open sidebar"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+
+          <StoreBrand />
         </div>
+      )}
+
+      {/* Global Search */}
+      <div className="relative min-w-0 flex-1">
+        <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
+
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
+          placeholder="Search products, SKU, barcode, invoice, customer..."
+          className="h-10 w-full rounded-md border border-input bg-background pl-9 pr-3.5 text-sm text-foreground placeholder:text-muted-foreground/80 focus:outline-none focus:ring-2 focus:ring-ring"
+        />
+
+        {searchFocused && query.trim().length > 0 && (
+          <div className="absolute left-0 right-0 top-11 z-50 max-h-96 overflow-y-auto rounded-lg border border-border bg-popover p-2.5 shadow-xl">
+            {searchResults.products.length === 0 &&
+            searchResults.invoices.length === 0 &&
+            searchResults.customers.length === 0 ? (
+              <p className="px-3 py-5 text-center text-sm text-muted-foreground">
+                No matching records found for &quot;{query}&quot;
+              </p>
+            ) : (
+              <div className="space-y-3 text-sm">
+                {searchResults.products.length > 0 && (
+                  <div>
+                    <p className="px-2 py-1 text-xs font-semibold uppercase text-muted-foreground">
+                      Products &amp; Barcodes
+                    </p>
+                    {searchResults.products.map((p) => (
+                      <Link
+                        key={p.key}
+                        href={`/barcode/search?q=${encodeURIComponent(p.barcode)}`}
+                        className="flex items-center justify-between rounded-md px-2.5 py-2 hover:bg-accent"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-foreground">
+                            {p.name} {p.variantLabel ? `(${p.variantLabel})` : ""}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            SKU: {p.sku} · Barcode: {p.barcode}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-semibold tabular-nums">
+                          {formatCurrency(p.sellingPrice, settings.currencySymbol)}
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+
+                {searchResults.invoices.length > 0 && (
+                  <div>
+                    <p className="px-2 py-1 text-xs font-semibold uppercase text-muted-foreground">
+                      GST Invoices
+                    </p>
+                    {searchResults.invoices.map((inv) => (
+                      <Link
+                        key={inv.id}
+                        href={`/gst/details?invoice=${encodeURIComponent(inv.invoiceNumber)}`}
+                        className="flex items-center justify-between rounded-md px-2.5 py-2 hover:bg-accent"
+                      >
+                        <span className="min-w-0 truncate">
+                          {inv.invoiceNumber} — {inv.customerName}
+                        </span>
+                        <span className="shrink-0 font-semibold tabular-nums">
+                          {formatCurrency(inv.grandTotal, settings.currencySymbol)}
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+
+                {searchResults.customers.length > 0 && (
+                  <div>
+                    <p className="px-2 py-1 text-xs font-semibold uppercase text-muted-foreground">
+                      Customers
+                    </p>
+                    {searchResults.customers.map((c) => (
+                      <Link
+                        key={c.id}
+                        href="/customers"
+                        className="flex items-center justify-between rounded-md px-2.5 py-2 hover:bg-accent"
+                      >
+                        <span>{c.name}</span>
+                        <span className="text-xs text-muted-foreground">{c.mobile}</span>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      <div className="flex items-center gap-2.5">
+      {/* Right Actions */}
+      <div className="flex shrink-0 items-center gap-1 sm:gap-2.5">
         <Link href="/pos" className="hidden sm:inline-flex">
           <Button size="sm" variant="primary">
             <ShoppingCart className="h-4 w-4" />
-            POS Terminal
+            <span className="hidden md:inline">POS Terminal</span>
           </Button>
         </Link>
 
@@ -243,17 +295,20 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
           </button>
 
           {notifOpen && (
-            <div className="absolute right-0 top-12 z-50 w-96 rounded-lg border border-border bg-popover p-4 shadow-xl">
+            <div className="absolute right-0 top-12 z-50 w-[min(24rem,90vw)] rounded-lg border border-border bg-popover p-4 shadow-xl">
               <div className="mb-3 flex items-center justify-between border-b border-border pb-2">
-                <span className="text-[15px] font-semibold">Store Alerts ({totalAlerts})</span>
+                <span className="text-sm font-semibold">
+                  Store Alerts ({totalAlerts})
+                </span>
                 <button
                   type="button"
                   onClick={() => setNotifOpen(false)}
-                  className="text-sm font-medium text-primary hover:underline"
+                  className="text-xs font-medium text-primary hover:underline"
                 >
                   Close
                 </button>
               </div>
+
               <div className="max-h-80 space-y-2.5 overflow-y-auto text-sm">
                 {outOfStockItems.map((item) => (
                   <Link
@@ -265,10 +320,11 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <div>
                       <p className="font-semibold">Out of Stock: {item.name}</p>
-                      <p className="text-sm opacity-85">SKU: {item.sku} · Qty: 0</p>
+                      <p className="text-xs opacity-85">SKU: {item.sku} · Qty: 0</p>
                     </div>
                   </Link>
                 ))}
+
                 {lowStockItems.map((item) => (
                   <Link
                     key={`low-${item.key}`}
@@ -279,12 +335,13 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <div>
                       <p className="font-semibold">Low Stock: {item.name}</p>
-                      <p className="text-sm opacity-85">
+                      <p className="text-xs opacity-85">
                         Available: {item.currentStock} / Min: {item.minStock}
                       </p>
                     </div>
                   </Link>
                 ))}
+
                 {expiringItems.map((item) => (
                   <Link
                     key={`exp-${item.key}`}
@@ -295,19 +352,22 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <div>
                       <p className="font-semibold">Expiring Soon: {item.name}</p>
-                      <p className="text-sm opacity-85">Expiry: {item.expiryDate}</p>
+                      <p className="text-xs opacity-85">Expiry: {item.expiryDate}</p>
                     </div>
                   </Link>
                 ))}
+
                 {totalAlerts === 0 && (
-                  <p className="py-4 text-center text-sm text-muted-foreground">No active stock alerts.</p>
+                  <p className="py-4 text-center text-sm text-muted-foreground">
+                    No active stock alerts.
+                  </p>
                 )}
               </div>
             </div>
           )}
         </div>
 
-        {/* User Profile & Quick Role Switch */}
+        {/* User Profile */}
         <div className="relative">
           <button
             type="button"
@@ -315,13 +375,15 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
               setProfileOpen((o) => !o);
               setNotifOpen(false);
             }}
-            className="flex items-center gap-2.5 rounded-md border border-border bg-background px-2.5 py-1.5 hover:bg-accent"
+            className="flex items-center gap-2 rounded-md border border-border bg-background px-2 py-1.5 hover:bg-accent sm:px-2.5"
           >
             <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-sm font-bold text-primary-foreground">
               {currentUser?.avatarInitials || "U"}
             </div>
             <div className="hidden text-left sm:block">
-              <p className="text-[15px] font-semibold leading-tight">{currentUser?.name || "Guest"}</p>
+              <p className="text-sm font-semibold leading-tight">
+                {currentUser?.name || "Guest"}
+              </p>
               <p className="text-xs text-muted-foreground">
                 {currentUser ? roles[currentUser.roleId]?.name : "Not signed in"}
               </p>
@@ -329,10 +391,10 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
           </button>
 
           {profileOpen && (
-            <div className="absolute right-0 top-12 z-50 w-72 rounded-lg border border-border bg-popover p-2.5 shadow-xl">
+            <div className="absolute right-0 top-12 z-50 w-72 max-w-[90vw] rounded-lg border border-border bg-popover p-2.5 shadow-xl">
               <div className="border-b border-border px-2.5 py-2.5">
-                <p className="text-[15px] font-semibold">{currentUser?.name}</p>
-                <p className="text-sm text-muted-foreground">{currentUser?.email}</p>
+                <p className="text-sm font-semibold">{currentUser?.name}</p>
+                <p className="text-xs text-muted-foreground">{currentUser?.email}</p>
                 <Badge variant="default" className="mt-2">
                   {currentUser ? roles[currentUser.roleId]?.name : ""}
                 </Badge>
@@ -352,7 +414,7 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
                         loginAsRole(u.id);
                         setProfileOpen(false);
                       }}
-                      className="flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-[15px] hover:bg-accent"
+                      className="flex w-full items-center justify-between rounded-md px-2.5 py-2 text-left text-sm hover:bg-accent"
                     >
                       <span>{u.name}</span>
                       <span className="text-xs text-muted-foreground">{u.roleId}</span>
@@ -360,15 +422,16 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
                   ))}
               </div>
 
-              <div className="pt-2 space-y-1">
+              <div className="space-y-1 pt-2">
                 <Link
                   href="/profile"
                   onClick={() => setProfileOpen(false)}
-                  className="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[15px] hover:bg-accent"
+                  className="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm hover:bg-accent"
                 >
                   <UserIcon className="h-4 w-4" />
                   Profile Settings
                 </Link>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -376,7 +439,7 @@ export function Topbar({ onOpenMobileSidebar }: { onOpenMobileSidebar: () => voi
                     logout();
                     router.push("/login");
                   }}
-                  className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-[15px] text-destructive hover:bg-destructive/10"
+                  className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-destructive hover:bg-destructive/10"
                 >
                   <LogOut className="h-4 w-4" />
                   Logout

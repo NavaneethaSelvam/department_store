@@ -6,8 +6,9 @@ import { ColumnDef } from "@tanstack/react-table";
 import { Edit, Eye, IndianRupee, Plus, Power } from "lucide-react";
 import { toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
-import { Customer, PaymentMethod } from "@/types";
+import { Customer, CustomerType, PaymentMethod } from "@/types";
 import { formatCurrency } from "@/utils/format";
+import { getCustomerType } from "@/utils/customer";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { DataTable } from "@/components/shared/DataTable";
@@ -32,8 +33,28 @@ export default function CustomersPage() {
   const [payMethod, setPayMethod] =
     React.useState<Exclude<PaymentMethod, "SPLIT" | "CREDIT">>("CASH");
   const [payRef, setPayRef] = React.useState("");
+  const [customerTypeFilter, setCustomerTypeFilter] = React.useState<
+    "ALL" | CustomerType
+  >("ALL");
 
   const cur = settings.currencySymbol;
+  const customerCounts = React.useMemo(
+    () => ({
+      ALL: customers.length,
+      B2B: customers.filter((customer) => getCustomerType(customer) === "B2B").length,
+      B2C: customers.filter((customer) => getCustomerType(customer) === "B2C").length,
+    }),
+    [customers]
+  );
+  const filteredCustomers = React.useMemo(
+    () =>
+      customerTypeFilter === "ALL"
+        ? customers
+        : customers.filter(
+            (customer) => getCustomerType(customer) === customerTypeFilter
+          ),
+    [customerTypeFilter, customers]
+  );
 
   const handleCollectCredit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,6 +84,16 @@ export default function CustomersPage() {
             {row.original.mobile} {row.original.email ? `· ${row.original.email}` : ""}
           </p>
         </div>
+      ),
+    },
+    {
+      id: "customerType",
+      accessorFn: (customer) => getCustomerType(customer),
+      header: "Type",
+      cell: ({ row }) => (
+        <Badge variant={getCustomerType(row.original) === "B2B" ? "default" : "secondary"}>
+          {getCustomerType(row.original)}
+        </Badge>
       ),
     },
     {
@@ -175,8 +206,33 @@ export default function CustomersPage() {
 
         <DataTable
           columns={columns}
-          data={customers}
+          data={filteredCustomers}
           searchPlaceholder="Search customer by name, mobile, or GSTIN..."
+          toolbarExtras={
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Customer type filter">
+              {(
+                [
+                  ["ALL", "All Customers"],
+                  ["B2B", "B2B"],
+                  ["B2C", "B2C"],
+                ] as const
+              ).map(([type, label]) => (
+                <Button
+                  key={type}
+                  type="button"
+                  size="xs"
+                  variant={customerTypeFilter === type ? "secondary" : "ghost"}
+                  aria-pressed={customerTypeFilter === type}
+                  onClick={() => setCustomerTypeFilter(type)}
+                >
+                  {label}
+                  <span className="rounded-full bg-muted px-1.5 py-0.5 text-xs tabular-nums">
+                    {customerCounts[type]}
+                  </span>
+                </Button>
+              ))}
+            </div>
+          }
         />
 
         <Modal

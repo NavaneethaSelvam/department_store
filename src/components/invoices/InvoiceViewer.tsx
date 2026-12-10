@@ -27,6 +27,7 @@ export function InvoiceViewer({
   const incrementInvoiceReprint = usePosStore((s) => s.incrementInvoiceReprint);
   const [layout, setLayout] = React.useState<"A4" | "THERMAL">("A4");
   const cur = settings.currencySymbol;
+  const paymentStatus = invoice.creditAmount > 0 ? "Due" : "Paid";
 
   const handlePrint = async (duplicateCopy: boolean) => {
     if (duplicateCopy) {
@@ -83,7 +84,10 @@ export function InvoiceViewer({
       </div>
 
       {layout === "A4" ? (
-        <div className="mx-auto max-w-3xl rounded-lg border border-slate-300 bg-white p-6 text-slate-900 shadow-sm print:border-none print:shadow-none">
+        <div
+          className="invoice-print-root mx-auto max-w-3xl rounded-lg border border-slate-300 bg-white p-6 text-slate-900 shadow-sm print:border-none print:shadow-none"
+          data-print-layout="A4"
+        >
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-4">
             <div>
               <h2 className="text-xl font-bold">{settings.storeName}</h2>
@@ -108,6 +112,7 @@ export function InvoiceViewer({
               )}
               <p className="mt-1 font-mono text-sm font-semibold">{invoice.invoiceNumber}</p>
               <p className="text-sm text-slate-600">{formatDateTime(invoice.createdAt)}</p>
+              <p className="text-sm font-semibold">Payment Status: {paymentStatus}</p>
             </div>
           </div>
 
@@ -254,9 +259,11 @@ export function InvoiceViewer({
       ) : (
         /* Thermal 58mm / 80mm Receipt Layout */
         <div
-          className={`mx-auto rounded border border-slate-300 bg-white p-3 font-mono text-[11px] text-slate-900 shadow-sm print:border-none print:shadow-none ${
+          className={`invoice-print-root mx-auto rounded border border-slate-300 bg-white p-3 font-mono text-[11px] text-slate-900 shadow-sm print:border-none print:shadow-none ${
             settings.printerConfig.receiptWidth === "58mm" ? "w-[220px]" : "w-[300px]"
           }`}
+          data-print-layout="THERMAL"
+          data-receipt-width={settings.printerConfig.receiptWidth}
         >
           <div className="border-b border-dashed border-slate-400 pb-2 text-center">
             <p className="text-xs font-bold uppercase">{settings.storeName}</p>
@@ -272,6 +279,8 @@ export function InvoiceViewer({
             <p>Inv: {invoice.invoiceNumber}</p>
             <p>Date: {formatDateTime(invoice.createdAt)}</p>
             <p>Cust: {invoice.customerName}</p>
+            {invoice.customerMobile && <p>Mobile: {invoice.customerMobile}</p>}
+            {invoice.customerGstin && <p>GSTIN: {invoice.customerGstin}</p>}
             <p>Cashier: {invoice.cashierName}</p>
           </div>
 
@@ -281,8 +290,9 @@ export function InvoiceViewer({
               <span>QTY x RATE = AMT</span>
             </div>
             {invoice.items.map((item) => (
-              <div key={item.sellableKey}>
-                <p className="truncate font-medium">{item.name}</p>
+              <div key={item.sellableKey} className="break-words">
+                <p className="font-medium">{item.name}</p>
+                {item.variantLabel && <p>{item.variantLabel}</p>}
                 <div className="flex justify-between text-[10px]">
                   <span>GST {item.gstRate}%</span>
                   <span>
@@ -321,6 +331,17 @@ export function InvoiceViewer({
               </span>
             </div>
             <p className="pt-1">Paid via: {PAYMENT_METHOD_LABELS[invoice.paymentMethod]}</p>
+            {invoice.splitPayments && invoice.splitPayments.length > 0 && (
+              <div>
+                {invoice.splitPayments.map((sp, i) => (
+                  <p key={i}>
+                    {PAYMENT_METHOD_LABELS[sp.method]}: {formatCurrency(sp.amount, cur)}
+                  </p>
+                ))}
+              </div>
+            )}
+            {invoice.paymentReference && <p>Payment Ref: {invoice.paymentReference}</p>}
+            <p>Payment Status: {paymentStatus}</p>
           </div>
 
           <p className="border-t border-dashed border-slate-400 pt-2 text-center text-[10px]">

@@ -53,6 +53,7 @@ import {
   INITIAL_SUPPLIERS,
   INITIAL_USERS,
 } from "@/services/mock/seedData";
+import { quickCustomerSchema } from "@/schemas";
 import {
   generateInternalCode128,
   getAllExistingBarcodes,
@@ -60,7 +61,12 @@ import {
   getSellableItems,
   validateBarcodeFormat,
 } from "@/utils/barcode";
-import { calculateCartTotals } from "@/utils/gst";
+import {
+  calculateCartTotals,
+  validateBillDiscount,
+  validateProductDiscount,
+} from "@/utils/gst";
+import { getCustomerType, normalizeCustomerPhone } from "@/utils/customer";
 import { generateId, round2 } from "@/utils/format";
 
 export interface ActionResult<T = void> {
@@ -68,6 +74,10 @@ export interface ActionResult<T = void> {
   error?: string;
   data?: T;
 }
+
+type CustomerSaveData = Omit<Customer, "id" | "createdAt" | "outstandingBalance"> & {
+  id?: string;
+};
 
 interface PosState {
   // Auth & Session
@@ -191,11 +201,11 @@ interface PosState {
     sellableKey: string,
     discountType: "PERCENT" | "FLAT",
     discountValue: number
-  ) => void;
+  ) => ActionResult;
   removeFromCart: (sellableKey: string) => void;
   clearCart: () => void;
   setPosCustomer: (customerId: string | null) => void;
-  setPosBillDiscount: (type: "PERCENT" | "FLAT", value: number) => void;
+  setPosBillDiscount: (type: "PERCENT" | "FLAT", value: number) => ActionResult;
   setPosInterState: (interState: boolean) => void;
   holdCurrentBill: (label?: string, notes?: string) => ActionResult<HeldBill>;
   resumeHeldBill: (heldId: string) => ActionResult;
@@ -251,7 +261,10 @@ interface PosState {
 
   // Customers
   saveCustomer: (
-    data: Omit<Customer, "id" | "createdAt" | "outstandingBalance"> & { id?: string }
+    data: CustomerSaveData
+  ) => ActionResult<Customer>;
+  createQuickCustomer: (
+    data: CustomerSaveData
   ) => ActionResult<Customer>;
   toggleCustomerStatus: (customerId: string) => ActionResult;
   recordCustomerPayment: (params: {
@@ -1196,13 +1209,24 @@ export const usePosStore = create<PosState>()(
       },
 
       updateCartItemDiscount: (sellableKey, discountType, discountValue) => {
+        const item = get().posCart.find((cartItem) => cartItem.sellableKey === sellableKey);
+        if (!item) return { ok: false, error: "Cart item not found" };
+
+        const validationError = validateProductDiscount(
+          discountType,
+          discountValue,
+          item.unitPrice * item.quantity
+        );
+        if (validationError) return { ok: false, error: validationError };
+
         set((s) => ({
           posCart: s.posCart.map((c) =>
             c.sellableKey === sellableKey
-              ? { ...c, discountType, discountValue: Math.max(0, discountValue) }
+              ? { ...c, discountType, discountValue }
               : c
           ),
         }));
+        return { ok: true };
       },
 
       removeFromCart: (sellableKey) => {
@@ -1222,8 +1246,22 @@ export const usePosStore = create<PosState>()(
       },
 
       setPosCustomer: (customerId) => set({ posCustomerId: customerId }),
-      setPosBillDiscount: (type, value) =>
-        set({ posBillDiscountType: type, posBillDiscountValue: Math.max(0, value) }),
+      setPosBillDiscount: (type, value) => {
+        const state = get();
+        const preDiscountTotals = calculateCartTotals(
+          state.posCart,
+          "FLAT",
+          0,
+          state.posIsInterState
+        );
+        const eligibleSubtotal =
+          preDiscountTotals.grossSubtotal - preDiscountTotals.itemDiscountsTotal;
+        const validationError = validateBillDiscount(type, value, eligibleSubtotal);
+        if (validationError) return { ok: false, error: validationError };
+
+        set({ posBillDiscountType: type, posBillDiscountValue: value });
+        return { ok: true };
+      },
       setPosInterState: (interState) => set({ posIsInterState: interState }),
 
       holdCurrentBill: (label, notes) => {
@@ -1311,6 +1349,30 @@ export const usePosStore = create<PosState>()(
               error: `Insufficient stock for ${cartItem.name} (Requested: ${cartItem.quantity}, Available: ${live.currentStock})`,
             };
           }
+
+          const discountError = validateProductDiscount(
+            cartItem.discountType,
+            cartItem.discountValue,
+            cartItem.unitPrice * cartItem.quantity
+          );
+          if (discountError) {
+            return { ok: false, error: `${cartItem.name}: ${discountError}` };
+          }
+        }
+
+        const preDiscountTotals = calculateCartTotals(
+          state.posCart,
+          "FLAT",
+          0,
+          state.posIsInterState
+        );
+        const billDiscountError = validateBillDiscount(
+          state.posBillDiscountType,
+          state.posBillDiscountValue,
+          preDiscountTotals.grossSubtotal - preDiscountTotals.itemDiscountsTotal
+        );
+        if (billDiscountError) {
+          return { ok: false, error: billDiscountError };
         }
 
         const totals = calculateCartTotals(
@@ -1918,16 +1980,22 @@ export const usePosStore = create<PosState>()(
 
       saveCustomer: (data) => {
         const dup = get().customers.find(
-          (c) => c.mobile === data.mobile.trim() && c.id !== data.id
+          (c) =>
+            normalizeCustomerPhone(c.mobile) === normalizeCustomerPhone(data.mobile) &&
+            c.id !== data.id
         );
         if (dup) return { ok: false, error: "A customer with this mobile number already exists" };
+        const normalizedData = {
+          ...data,
+          customerType: getCustomerType(data),
+        };
 
         if (data.id) {
           let updated: Customer | undefined;
           set((s) => ({
             customers: s.customers.map((c) => {
               if (c.id !== data.id) return c;
-              updated = { ...c, ...data };
+              updated = { ...c, ...normalizedData };
               return updated;
             }),
           }));
@@ -1936,7 +2004,7 @@ export const usePosStore = create<PosState>()(
         }
 
         const cust: Customer = {
-          ...data,
+          ...normalizedData,
           id: generateId("CUS"),
           outstandingBalance: 0,
           createdAt: new Date().toISOString(),
@@ -1944,6 +2012,23 @@ export const usePosStore = create<PosState>()(
         set((s) => ({ customers: [cust, ...s.customers] }));
         get().logAudit("CUSTOMERS", "CUSTOMER_CREATED", cust.id, `Added customer ${cust.name}`);
         return { ok: true, data: cust };
+      },
+
+      createQuickCustomer: (data) => {
+        const normalizedName = data.name.replace(/\s+/g, " ").trim();
+        const parsed = quickCustomerSchema.safeParse({
+          name: normalizedName,
+          mobile: data.mobile,
+        });
+        if (!parsed.success) {
+          return { ok: false, error: parsed.error.issues[0]?.message || "Invalid customer details" };
+        }
+
+        return get().saveCustomer({
+          ...data,
+          name: parsed.data.name,
+          mobile: parsed.data.mobile,
+        });
       },
 
       toggleCustomerStatus: (customerId) => {

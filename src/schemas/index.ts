@@ -109,6 +109,7 @@ export const supplierSchema = z.object({
 export const customerSchema = z.object({
   name: z.string().min(2, "Customer name is required"),
   mobile: z.string().regex(/^[0-9]{10}$/, "Enter a valid 10-digit mobile number"),
+  customerType: z.enum(["B2B", "B2C"]).default("B2C"),
   email: z.string().email("Invalid email").optional().or(z.literal("")),
   address: z.string().optional(),
   gstin: z
@@ -119,6 +120,16 @@ export const customerSchema = z.object({
   creditEnabled: z.boolean().default(false),
   creditLimit: z.coerce.number().min(0).default(0),
   status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
+});
+
+export const quickCustomerSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, "Customer name must contain at least 2 letters.")
+    .max(20, "Customer name cannot exceed 20 characters.")
+    .regex(/^[\p{L} ]+$/u, "Use letters and spaces only."),
+  mobile: z.string().regex(/^[0-9]{10}$/, "Enter exactly 10 digits."),
 });
 
 export const expenseSchema = z.object({

@@ -17,6 +17,52 @@ export interface CartTotalsCalculation {
   grandTotal: number;
 }
 
+export const MAX_PRODUCT_DISCOUNT_PERCENT = 99;
+export const MAX_PRODUCT_DISCOUNT_AMOUNT = 50;
+export const MAX_BILL_DISCOUNT_PERCENT = 20;
+
+export function validateProductDiscount(
+  type: "PERCENT" | "FLAT",
+  value: number,
+  eligibleAmount: number
+): string | null {
+  if (!Number.isFinite(value) || value < 0) {
+    return "Enter a valid non-negative product discount.";
+  }
+
+  if (type === "PERCENT") {
+    if (!Number.isInteger(value) || value > MAX_PRODUCT_DISCOUNT_PERCENT) {
+      return "Product discount must be a whole percentage from 0% to 99%.";
+    }
+    return null;
+  }
+
+  if (value > MAX_PRODUCT_DISCOUNT_AMOUNT) {
+    return "Product discount cannot exceed ₹50 per product.";
+  }
+  if (value > Math.max(0, eligibleAmount)) {
+    return "Product discount cannot exceed the eligible product price.";
+  }
+  return null;
+}
+
+export function validateBillDiscount(
+  type: "PERCENT" | "FLAT",
+  value: number,
+  eligibleAmount: number
+): string | null {
+  if (!Number.isFinite(value) || value < 0) {
+    return "Enter a valid non-negative bill discount.";
+  }
+  if (type === "PERCENT" && value > MAX_BILL_DISCOUNT_PERCENT) {
+    return "Maximum bill discount allowed for cashier is 20%.";
+  }
+  if (type === "FLAT" && value > Math.max(0, eligibleAmount)) {
+    return "Bill discount cannot exceed the eligible subtotal.";
+  }
+  return null;
+}
+
 /**
  * Calculates GST-compliant totals for POS cart items.
  * Selling price is retail GST-inclusive (standard Indian departmental store MRP/retail billing),
@@ -32,11 +78,14 @@ export function calculateCartTotals(
   let itemDiscountsTotal = 0;
 
   const afterItemDiscount = items.map((item) => {
-    const lineGross = round2(item.unitPrice * item.quantity);
+    const lineGross = round2(Math.max(0, item.unitPrice * item.quantity));
+    const discountValue = Number.isFinite(item.discountValue)
+      ? Math.max(0, item.discountValue)
+      : 0;
     const rawItemDiscount =
       item.discountType === "PERCENT"
-        ? (lineGross * Math.min(100, Math.max(0, item.discountValue))) / 100
-        : Math.max(0, item.discountValue);
+        ? (lineGross * Math.min(MAX_PRODUCT_DISCOUNT_PERCENT, discountValue)) / 100
+        : Math.min(MAX_PRODUCT_DISCOUNT_AMOUNT, discountValue);
     const itemDiscount = round2(Math.min(lineGross, rawItemDiscount));
     const netAfterItem = round2(lineGross - itemDiscount);
 
@@ -50,10 +99,15 @@ export function calculateCartTotals(
     afterItemDiscount.reduce((sum, l) => sum + l.netAfterItem, 0)
   );
 
+  const billDiscountValueSafe = Number.isFinite(billDiscountValue)
+    ? Math.max(0, billDiscountValue)
+    : 0;
   const rawBillDiscount =
     billDiscountType === "PERCENT"
-      ? (subtotalAfterItemDiscounts * Math.min(100, Math.max(0, billDiscountValue))) / 100
-      : Math.max(0, billDiscountValue);
+      ? (subtotalAfterItemDiscounts *
+          Math.min(MAX_BILL_DISCOUNT_PERCENT, billDiscountValueSafe)) /
+        100
+      : billDiscountValueSafe;
   const billDiscountAmount = round2(Math.min(subtotalAfterItemDiscounts, rawBillDiscount));
 
   let taxableTotal = 0;
@@ -130,8 +184,10 @@ export function calculateCartTotals(
   sgstTotal = round2(sgstTotal);
   igstTotal = round2(igstTotal);
   const gstTotal = round2(cgstTotal + sgstTotal + igstTotal);
-  const rawTotal = round2(subtotalAfterItemDiscounts - billDiscountAmount);
-  const grandTotal = Math.round(rawTotal);
+  const rawTotal = round2(
+    Math.max(0, subtotalAfterItemDiscounts - billDiscountAmount)
+  );
+  const grandTotal = Math.max(0, Math.round(rawTotal));
   const roundOff = round2(grandTotal - rawTotal);
 
   return {

@@ -8,6 +8,7 @@ import { z } from "zod";
 import { customerSchema } from "@/schemas";
 import { usePosStore } from "@/store/usePosStore";
 import { Customer } from "@/types";
+import { getCustomerType } from "@/utils/customer";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -39,6 +40,7 @@ export function CustomerForm({
       ? {
           name: initialCustomer.name,
           mobile: initialCustomer.mobile,
+          customerType: getCustomerType(initialCustomer),
           email: initialCustomer.email || "",
           address: initialCustomer.address || "",
           gstin: initialCustomer.gstin || "",
@@ -49,6 +51,7 @@ export function CustomerForm({
       : {
           name: "",
           mobile: "",
+          customerType: "B2C",
           email: "",
           address: "",
           gstin: "",
@@ -89,6 +92,13 @@ export function CustomerForm({
           <Label requiredMark>Mobile Number</Label>
           <Input {...register("mobile")} maxLength={10} placeholder="10-digit mobile" />
           {errors.mobile && <p className="text-sm font-medium text-destructive">{errors.mobile.message}</p>}
+        </div>
+        <div className="space-y-2">
+          <Label requiredMark>Customer Type</Label>
+          <Select {...register("customerType")}>
+            <option value="B2B">B2B — Business</option>
+            <option value="B2C">B2C — Individual</option>
+          </Select>
         </div>
         <div className="space-y-2">
           <Label>Email (Optional)</Label>

@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { usePosStore } from "@/store/usePosStore";
 import { formatCurrency, formatDateTime } from "@/utils/format";
+import { getCustomerType } from "@/utils/customer";
 import { PAYMENT_METHOD_LABELS } from "@/constants";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
@@ -68,6 +69,12 @@ function CustomerHistoryContent() {
                 <p className="text-sm text-muted-foreground">Customer</p>
                 <p className="text-base font-semibold">{customer.name}</p>
                 <p className="text-sm">{customer.mobile}</p>
+                <Badge
+                  variant={getCustomerType(customer) === "B2B" ? "default" : "secondary"}
+                  className="mt-1"
+                >
+                  {getCustomerType(customer)}
+                </Badge>
               </div>
               <div>
                 <p className="text-sm text-muted-foreground">GSTIN &amp; Credit Limit</p>

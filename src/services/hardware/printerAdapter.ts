@@ -110,7 +110,16 @@ export const printerAdapter = {
     const conn = settings.printerConfig.receiptPrinterConnection;
     if (conn === "BROWSER") {
       if (typeof window !== "undefined") {
-        setTimeout(() => window.print(), 150);
+        document.body.classList.add("invoice-print-active");
+        try {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+          await document.fonts.ready;
+          window.print();
+        } finally {
+          document.body.classList.remove("invoice-print-active");
+        }
       }
       return {
         ok: true,

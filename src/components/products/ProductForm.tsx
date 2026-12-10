@@ -178,9 +178,9 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
   };
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
+    <form onSubmit={handleSubmit(onSubmit)} className="w-full min-w-0 space-y-5">
+      <div className="grid w-full min-w-0 grid-cols-1 gap-5 xl:grid-cols-3">
+        <Card className="min-w-0 xl:col-span-2">
           <CardHeader>
             <CardTitle>Core Product Details</CardTitle>
             <CardDescription>
@@ -190,7 +190,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 [&>*]:min-w-0">
               <div className="space-y-2 sm:col-span-2">
                 <Label requiredMark>Product Name</Label>
                 <Input {...register("name")} placeholder="e.g., Lux Velvet Touch Soap 100g" />
@@ -262,7 +262,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4 pt-3 border-t border-border">
+            <div className="grid min-w-0 grid-cols-1 gap-5 pt-3 border-t border-border sm:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0">
               <div className="space-y-2">
                 <Label requiredMark>Purchase Price ({settings.currencySymbol})</Label>
                 <Input type="number" step="0.01" {...register("purchasePrice")} />
@@ -294,7 +294,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-3 pt-3 border-t border-border">
+            <div className="grid min-w-0 grid-cols-1 gap-5 pt-3 border-t border-border sm:grid-cols-3 [&>*]:min-w-0">
               <div className="space-y-2">
                 <Label requiredMark>Unit</Label>
                 <Select {...register("unit")}>
@@ -345,7 +345,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
         </Card>
 
         {/* Right Column: Barcode & Image */}
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           <Card>
             <CardHeader>
               <CardTitle>Barcode Assignment</CardTitle>
@@ -354,7 +354,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label>Barcode Standard</Label>
                 <Select {...register("barcodeType")}>
                   <option value="CODE128">Code 128 (Internal Store Barcode)</option>
@@ -363,15 +363,15 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                 </Select>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <Label>Barcode Value</Label>
-                <div className="flex gap-2">
+                <div className="flex min-w-0 gap-2">
                   <Input
                     {...register("barcode")}
                     placeholder="Auto-generate or scan..."
-                    className="font-mono"
+                    className="min-w-0 font-mono"
                   />
-                  <Button type="button" variant="outline" size="sm" onClick={handleAutoGenerateBarcode}>
+                  <Button type="button" variant="outline" size="sm" onClick={handleAutoGenerateBarcode} className="shrink-0">
                     <Sparkles className="h-3.5 w-3.5" />
                     Auto
                   </Button>
@@ -390,7 +390,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="min-w-0">
             <CardHeader>
               <CardTitle>Product Image (Optional)</CardTitle>
             </CardHeader>
@@ -420,15 +420,15 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
       </div>
 
       {/* Product Variants Section */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-4">
+      <Card className="min-w-0">
+        <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle>Product Variants (Size, Weight, Colour, Packaging)</CardTitle>
             <CardDescription>
               Each sellable variant maintains its own unique SKU, unique barcode, pricing, and stock.
             </CardDescription>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex shrink-0 items-center gap-2.5">
             <Switch
               checked={hasVariants}
               onCheckedChange={(val) => {
@@ -462,7 +462,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
             {fields.map((field, index) => (
               <div
                 key={field.id}
-                className="grid grid-cols-1 gap-4 rounded-md border border-border bg-muted/20 p-4 sm:grid-cols-2 lg:grid-cols-4"
+                className="grid min-w-0 grid-cols-1 gap-4 rounded-md border border-border bg-muted/20 p-4 sm:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0"
               >
                 <div className="space-y-1.5">
                   <Label requiredMark>Variant SKU</Label>
@@ -494,22 +494,24 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                 </div>
                 <div className="space-y-1.5">
                   <Label requiredMark>Selling Price / MRP</Label>
-                  <div className="flex gap-2">
+                  <div className="flex min-w-0 gap-2">
                     <Input
                       type="number"
                       step="0.01"
                       {...register(`variants.${index}.sellingPrice`)}
                       title="Selling Price"
+                      className="min-w-0"
                     />
                     <Input
                       type="number"
                       step="0.01"
                       {...register(`variants.${index}.mrp`)}
                       title="MRP"
+                      className="min-w-0"
                     />
                   </div>
                 </div>
-                <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-4">
+                <div className="flex min-w-0 items-end gap-2 sm:col-span-2 xl:col-span-4">
                   <div className="space-y-1.5 w-40">
                     <Label>Opening Stock</Label>
                     <Input type="number" {...register(`variants.${index}.currentStock`)} />

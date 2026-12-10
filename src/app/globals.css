@@ -4,6 +4,10 @@
 
 @layer base {
   :root {
+    --font-sans: "Haas Grotesk", var(--font-inter, "Inter"), ui-sans-serif, system-ui, sans-serif;
+    --font-display: "Haas Groot Disp", var(--font-inter, "Inter"), ui-sans-serif, system-ui, sans-serif;
+    --font-pricing: "Inter Display", var(--font-inter, "Inter"), ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "Inter", var(--font-inter, "Inter"), ui-sans-serif, system-ui, sans-serif;
     --background: 210 40% 98%;
     --foreground: 222 47% 11%;
     --card: 0 0% 100%;
@@ -72,11 +76,19 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-base leading-relaxed text-foreground antialiased;
+    @apply bg-background font-sans text-sm leading-relaxed text-foreground antialiased;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    @apply font-display;
+  }
   h1 {
-    @apply text-[26px] font-bold leading-tight tracking-tight sm:text-[30px];
+    @apply text-[26px] font-bold leading-tight tracking-tight sm:text-[28px];
   }
   h2 {
     @apply text-xl font-semibold leading-snug tracking-tight;
@@ -88,20 +100,36 @@
 
 @layer components {
   .pos-page-title {
-    @apply text-[26px] font-bold leading-tight tracking-tight text-foreground sm:text-[30px];
+    @apply font-display text-[26px] font-bold leading-tight tracking-tight text-foreground sm:text-[28px];
   }
   .pos-section-title {
-    @apply text-[20px] font-semibold leading-snug tracking-tight text-foreground sm:text-[22px];
+    @apply font-display text-[20px] font-semibold leading-snug tracking-tight text-foreground;
   }
   .pos-helper-text {
-    @apply text-sm leading-relaxed text-muted-foreground;
+    @apply text-[13px] leading-relaxed text-muted-foreground;
   }
   .pos-error-text {
     @apply text-sm font-medium text-destructive;
   }
 }
 
+@layer utilities {
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+
+  .font-pricing {
+    font-family: var(--font-pricing);
+  }
+}
+
 .tabular-nums {
+  @apply font-pricing;
   font-variant-numeric: tabular-nums;
 }
 
@@ -109,15 +137,87 @@
   .no-print {
     display: none !important;
   }
-  body {
+
+  @page invoice-a4 {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  @page invoice-thermal-58 {
+    size: 58mm auto;
+    margin: 3mm;
+  }
+
+  @page invoice-thermal-80 {
+    size: 80mm auto;
+    margin: 3mm;
+  }
+
+  body.invoice-print-active {
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
     background: white !important;
     color: black !important;
   }
-  .print-only-area {
-    display: block !important;
-    position: static !important;
-    width: 100% !important;
-    margin: 0 !important;
-    padding: 0 !important;
+
+  body.invoice-print-active * {
+    visibility: hidden !important;
   }
+
+  body.invoice-print-active .invoice-print-root,
+  body.invoice-print-active .invoice-print-root * {
+    visibility: visible !important;
+  }
+
+  body.invoice-print-active .invoice-print-root {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    z-index: 2147483647 !important;
+    box-sizing: border-box !important;
+    max-height: none !important;
+    overflow: visible !important;
+    transform: none !important;
+    background: white !important;
+    color: black !important;
+    box-shadow: none !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  body.invoice-print-active .invoice-print-root[data-print-layout="A4"] {
+    page: invoice-a4;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+  }
+
+  body.invoice-print-active .invoice-print-root[data-print-layout="THERMAL"][data-receipt-width="58mm"] {
+    page: invoice-thermal-58;
+    width: 52mm !important;
+    margin: 0 !important;
+    padding: 2mm !important;
+  }
+
+  body.invoice-print-active .invoice-print-root[data-print-layout="THERMAL"][data-receipt-width="80mm"] {
+    page: invoice-thermal-80;
+    width: 74mm !important;
+    margin: 0 !important;
+    padding: 2mm !important;
+  }
+
+  body.invoice-print-active .invoice-print-root table {
+    width: 100%;
+    break-inside: auto;
+  }
+
+  body.invoice-print-active .invoice-print-root thead {
+    display: table-header-group;
+  }
+
+  body.invoice-print-active .invoice-print-root tr {
+    break-inside: avoid;
+  }
+
 }

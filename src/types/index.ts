@@ -374,10 +374,13 @@ export interface PurchaseOrder {
   idempotencyKey?: string;
 }
 
+export type CustomerType = "B2B" | "B2C";
+
 export interface Customer {
   id: string;
   name: string;
   mobile: string;
+  customerType?: CustomerType;
   email?: string;
   address?: string;
   gstin?: string;
