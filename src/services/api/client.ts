@@ -1,10 +1,10 @@
 import axios, { AxiosError, AxiosInstance, AxiosRequestConfig } from "axios";
 
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4001/api/v1";
 
 export const DATA_MODE: "mock" | "api" =
-  process.env.NEXT_PUBLIC_DATA_MODE === "api" ? "api" : "mock";
+  process.env.NEXT_PUBLIC_DATA_MODE === "mock" ? "mock" : "api";
 
 export interface ApiResponse<T> {
   success: boolean;
@@ -31,6 +31,12 @@ export class ApiClientError extends Error {
   }
 }
 
+function expireClientSession(): void {
+  if (typeof window === "undefined") return;
+  sessionStorage.removeItem("pos_access_token");
+  window.dispatchEvent(new Event("pos:auth-expired"));
+}
+
 function createApiClient(): AxiosInstance {
   const instance = axios.create({
     baseURL: API_BASE_URL,
@@ -55,6 +61,7 @@ function createApiClient(): AxiosInstance {
     (response) => response,
     (error: AxiosError<{ message?: string; code?: string; errors?: unknown }>) => {
       const status = error.response?.status || 500;
+      if (status === 401) expireClientSession();
       const message =
         error.response?.data?.message ||
         error.message ||

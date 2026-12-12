@@ -27,12 +27,13 @@ export const apiRegistry = {
 
   auth: {
     login: (payload: { email: string; password: string }) =>
-      requestApi<{ user: User; token?: string }>({
+      requestApi<{ user: User; accessToken: string }>({
         method: "POST",
         url: "/auth/login",
         data: payload,
       }),
     logout: () => requestApi<void>({ method: "POST", url: "/auth/logout" }),
+    me: () => requestApi<User>({ method: "GET", url: "/auth/me" }),
     forgotPassword: (email: string) =>
       requestApi<{ message: string }>({
         method: "POST",

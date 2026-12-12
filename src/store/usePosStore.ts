@@ -68,6 +68,7 @@ import {
 } from "@/utils/gst";
 import { getCustomerType, normalizeCustomerPhone } from "@/utils/customer";
 import { generateId, round2 } from "@/utils/format";
+import { DATA_MODE } from "@/services/api/client";
 
 export interface ActionResult<T = void> {
   ok: boolean;
@@ -83,6 +84,7 @@ interface PosState {
   // Auth & Session
   currentUserId: string | null;
   sessionStartedAt: string | null;
+  authInitialized: boolean;
   darkMode: boolean;
 
   // Core Entities
@@ -122,6 +124,8 @@ interface PosState {
 
   // Auth Actions
   login: (email: string, password: string) => ActionResult<User>;
+  setAuthenticatedUser: (user: User) => void;
+  clearAuthenticatedUser: () => void;
   loginAsRole: (userId: string) => ActionResult<User>;
   logout: () => void;
   updateProfile: (data: { name: string; mobile: string }) => ActionResult;
@@ -357,8 +361,9 @@ function adjustProductItemStock(
 export const usePosStore = create<PosState>()(
   persist(
     (set, get) => ({
-      currentUserId: "USR-001",
-      sessionStartedAt: new Date().toISOString(),
+      currentUserId: null,
+      sessionStartedAt: null,
+      authInitialized: false,
       darkMode: false,
 
       users: INITIAL_USERS,
@@ -428,6 +433,23 @@ export const usePosStore = create<PosState>()(
 
       toggleDarkMode: () => set((s) => ({ darkMode: !s.darkMode })),
 
+      setAuthenticatedUser: (user) => set((s) => ({
+        currentUserId: user.id,
+        sessionStartedAt: new Date().toISOString(),
+        authInitialized: true,
+        users: s.users.some((existing) => existing.id === user.id)
+          ? s.users.map((existing) => existing.id === user.id ? { ...existing, ...user } : existing)
+          : [user, ...s.users],
+        roles: {
+          ...s.roles,
+          [user.roleId]: s.roles[user.roleId]
+            ? { ...s.roles[user.roleId], name: user.roleId.replaceAll("_", " "), permissions: (user as User & { role?: { permissions: PermissionKey[] } }).role?.permissions ?? s.roles[user.roleId].permissions }
+            : { id: user.roleId, name: user.roleId.replaceAll("_", " "), description: "Backend-assigned role", permissions: (user as User & { role?: { permissions: PermissionKey[] } }).role?.permissions ?? [] },
+        },
+      })),
+
+      clearAuthenticatedUser: () => set({ currentUserId: null, sessionStartedAt: null, authInitialized: true }),
+
       login: (email, password) => {
         const cleanEmail = email.trim().toLowerCase();
         const user = get().users.find((u) => u.email.toLowerCase() === cleanEmail);
@@ -451,6 +473,9 @@ export const usePosStore = create<PosState>()(
       },
 
       loginAsRole: (userId) => {
+        if (DATA_MODE === "api") {
+          return { ok: false, error: "Role switching is disabled in API mode" };
+        }
         const user = get().users.find((u) => u.id === userId);
         if (!user || user.status !== "ACTIVE") {
           return { ok: false, error: "User unavailable or inactive" };
@@ -470,7 +495,7 @@ export const usePosStore = create<PosState>()(
         if (user) {
           get().logAudit("AUTH", "USER_LOGOUT", user.email, `${user.name} logged out`);
         }
-        set({ currentUserId: null, sessionStartedAt: null });
+        set({ currentUserId: null, sessionStartedAt: null, authInitialized: true });
       },
 
       updateProfile: ({ name, mobile }) => {

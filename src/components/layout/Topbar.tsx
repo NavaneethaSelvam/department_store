@@ -24,6 +24,8 @@ import { formatCurrency } from "@/utils/format";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { StoreBrand } from "@/components/layout/StoreBrand";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 interface TopbarProps {
   sidebarOpen: boolean;
@@ -400,7 +402,7 @@ export function Topbar({ sidebarOpen, onMenuClick }: TopbarProps) {
                 </Badge>
               </div>
 
-              <div className="border-b border-border py-2">
+              {DATA_MODE === "mock" && <div className="border-b border-border py-2">
                 <p className="px-2.5 py-1 text-xs font-semibold uppercase text-muted-foreground">
                   Quick Switch SRS Role (QA)
                 </p>
@@ -420,7 +422,7 @@ export function Topbar({ sidebarOpen, onMenuClick }: TopbarProps) {
                       <span className="text-xs text-muted-foreground">{u.roleId}</span>
                     </button>
                   ))}
-              </div>
+              </div>}
 
               <div className="space-y-1 pt-2">
                 <Link
@@ -434,9 +436,12 @@ export function Topbar({ sidebarOpen, onMenuClick }: TopbarProps) {
 
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     setProfileOpen(false);
-                    logout();
+                    try { await apiRegistry.auth.logout(); } finally {
+                      sessionStorage.removeItem("pos_access_token");
+                      logout();
+                    }
                     router.push("/login");
                   }}
                   className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-destructive hover:bg-destructive/10"

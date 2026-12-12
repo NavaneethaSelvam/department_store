@@ -27,3 +27,9 @@ Thumbs.db
 
 # TypeScript build cache
 tsconfig.tsbuildinfo
+**/*.tsbuildinfo
+
+# Local provisioning and tool-generated metadata
+backend/provision-admin-temp.cjs
+backend/.agents/
+backend/.claude/
