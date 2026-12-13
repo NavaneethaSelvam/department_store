@@ -5,9 +5,11 @@ import { ColumnDef } from "@tanstack/react-table";
 import { Ban, Eye, Plus } from "lucide-react";
 import { toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
-import { SaleInvoice } from "@/types";
+import { PaymentMethod, SaleInvoice } from "@/types";
 import { PAYMENT_METHOD_LABELS } from "@/constants";
 import { formatCurrency, formatDateTime } from "@/utils/format";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { DataTable } from "@/components/shared/DataTable";
@@ -15,27 +17,61 @@ import { ManagerAuthModal } from "@/components/shared/ConfirmDialog";
 import { InvoiceViewer } from "@/components/invoices/InvoiceViewer";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { Modal } from "@/components/ui/dialog";
 import Link from "next/link";
 
 export default function SalesHistoryPage() {
-  const invoices = usePosStore((s) => s.invoices);
+  const mockInvoices = usePosStore((s) => s.invoices);
   const currentUser = usePosStore((s) => s.getCurrentUser());
   const settings = usePosStore((s) => s.settings);
   const cancelInvoice = usePosStore((s) => s.cancelInvoice);
   const hasPermission = usePosStore((s) => s.hasPermission);
 
+  const [apiInvoices, setApiInvoices] = React.useState<SaleInvoice[]>([]);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
+  const [fromDate, setFromDate] = React.useState("");
+  const [toDate, setToDate] = React.useState("");
+  const [paymentFilter, setPaymentFilter] = React.useState<"ALL" | PaymentMethod>("ALL");
   const [selectedInvoice, setSelectedInvoice] = React.useState<SaleInvoice | null>(null);
   const [cancelTarget, setCancelTarget] = React.useState<SaleInvoice | null>(null);
   const cur = settings.currencySymbol;
 
+  const loadSales = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const res = await apiRegistry.sales.list({
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        paymentMethod: paymentFilter === "ALL" ? undefined : paymentFilter,
+        limit: 100,
+      });
+      setApiInvoices(res.items);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to load sales history");
+    } finally {
+      setLoading(false);
+    }
+  }, [fromDate, toDate, paymentFilter]);
+
+  React.useEffect(() => {
+    void loadSales();
+  }, [loadSales]);
+
   // Cashiers see their own assigned billing history unless they have broader manager/owner roles
   const visibleInvoices = React.useMemo(() => {
-    if (currentUser?.roleId === "CASHIER") {
-      return invoices.filter((i) => i.cashierId === currentUser.id);
-    }
-    return invoices;
-  }, [invoices, currentUser]);
+    if (DATA_MODE === "api") return apiInvoices;
+    return mockInvoices.filter((i) => {
+      if (currentUser?.roleId === "CASHIER" && i.cashierId !== currentUser.id) return false;
+      const d = i.createdAt.slice(0, 10);
+      if (fromDate && d < fromDate) return false;
+      if (toDate && d > toDate) return false;
+      if (paymentFilter !== "ALL" && i.paymentMethod !== paymentFilter) return false;
+      return true;
+    });
+  }, [apiInvoices, mockInvoices, currentUser, fromDate, toDate, paymentFilter]);
 
   const columns: ColumnDef<SaleInvoice>[] = [
     {
@@ -121,7 +157,7 @@ export default function SalesHistoryPage() {
   ];
 
   const liveSelected = selectedInvoice
-    ? invoices.find((i) => i.id === selectedInvoice.id) || selectedInvoice
+    ? visibleInvoices.find((i) => i.id === selectedInvoice.id) || selectedInvoice
     : null;
 
   return (
@@ -141,11 +177,45 @@ export default function SalesHistoryPage() {
           }
         />
 
-        <DataTable
-          columns={columns}
-          data={visibleInvoices}
-          searchPlaceholder="Search by invoice number, customer, or cashier..."
-        />
+        {loading && visibleInvoices.length === 0 ? (
+          <div className="rounded-lg border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+            Loading sales history...
+          </div>
+        ) : (
+          <DataTable
+            columns={columns}
+            data={visibleInvoices}
+            searchPlaceholder="Search by invoice number, customer, or cashier..."
+            toolbarExtras={
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="w-40"
+                />
+                <Input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="w-40"
+                />
+                <Select
+                  value={paymentFilter}
+                  onChange={(e) => setPaymentFilter(e.target.value as "ALL" | PaymentMethod)}
+                  className="w-44"
+                >
+                  <option value="ALL">All Payments</option>
+                  {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
+                    <option key={m} value={m}>
+                      {PAYMENT_METHOD_LABELS[m]}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            }
+          />
+        )}
 
         <Modal
           open={Boolean(liveSelected)}
@@ -154,21 +224,37 @@ export default function SalesHistoryPage() {
           size="xl"
         >
           {liveSelected && (
-            <InvoiceViewer invoice={liveSelected} isDuplicate={liveSelected.reprintCount > 0} />
+            <InvoiceViewer
+              invoice={liveSelected}
+              isDuplicate={liveSelected.reprintCount > 0}
+              onReprintLogged={() => {
+                if (DATA_MODE === "api") void loadSales();
+              }}
+            />
           )}
         </Modal>
 
         <ManagerAuthModal
           open={Boolean(cancelTarget)}
           onClose={() => setCancelTarget(null)}
-          onAuthorized={(authorizer, reason) => {
+          onAuthorized={async (authorizer, reason) => {
             if (!cancelTarget) return;
+            if (DATA_MODE === "api") {
+              try {
+                await apiRegistry.sales.cancel(cancelTarget.id, reason);
+                toast.success(`Invoice ${cancelTarget.invoiceNumber} cancelled`);
+                await loadSales();
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Unable to cancel invoice");
+              }
+              return;
+            }
             const res = cancelInvoice(cancelTarget.id, reason, authorizer);
             if (res.ok) toast.success(`Invoice ${cancelTarget.invoiceNumber} cancelled & stock restored`);
             else toast.error(res.error);
           }}
           title={`Cancel Invoice ${cancelTarget?.invoiceNumber || ""}`}
-          description="Completed invoices are never deleted. Cancelling marks the invoice CANCELLED, restores stock, and records an audit entry."
+          description="Completed invoices are never deleted. Cancelling marks the invoice CANCELLED, records an audit entry, and reverses customer credit where applicable."
         />
       </div>
     </PermissionGuard>

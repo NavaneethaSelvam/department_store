@@ -19,6 +19,8 @@ import { Modal } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 
 export default function CustomersPage() {
   const customers = usePosStore((s) => s.customers);
@@ -26,6 +28,26 @@ export default function CustomersPage() {
   const hasPermission = usePosStore((s) => s.hasPermission);
   const toggleCustomerStatus = usePosStore((s) => s.toggleCustomerStatus);
   const recordCustomerPayment = usePosStore((s) => s.recordCustomerPayment);
+
+  const [isLoading, setIsLoading] = React.useState(DATA_MODE === "api");
+  const [isCollecting, setIsCollecting] = React.useState(false);
+
+  const loadCustomers = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setIsLoading(true);
+    try {
+      const result = await apiRegistry.customers.list({ page: 1, limit: 100 });
+      usePosStore.setState({ customers: result.items });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to load customers");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadCustomers();
+  }, [loadCustomers]);
 
   const [editing, setEditing] = React.useState<Customer | null>(null);
   const [payTarget, setPayTarget] = React.useState<Customer | null>(null);
@@ -56,9 +78,30 @@ export default function CustomersPage() {
     [customerTypeFilter, customers]
   );
 
-  const handleCollectCredit = (e: React.FormEvent) => {
+  const handleCollectCredit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payTarget) return;
+    if (!payTarget || isCollecting) return;
+    if (DATA_MODE === "api") {
+      setIsCollecting(true);
+      try {
+        await apiRegistry.payments.create({
+          paymentType: "CUSTOMER_CREDIT",
+          customerId: payTarget.id,
+          method: payMethod,
+          amount: payAmount,
+          referenceNumber: payRef.trim() || undefined,
+          idempotencyKey: `CUSTPAY-${payTarget.id}-${Date.now()}`,
+        });
+        toast.success("Credit payment collected");
+        setPayTarget(null);
+        await loadCustomers();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to collect credit payment");
+      } finally {
+        setIsCollecting(false);
+      }
+      return;
+    }
     const res = recordCustomerPayment({
       customerId: payTarget.id,
       amount: payAmount,
@@ -172,8 +215,15 @@ export default function CustomersPage() {
                 variant="ghost"
                 size="xs"
                 onClick={() => {
-                  toggleCustomerStatus(row.original.id);
-                  toast.success("Customer status updated");
+                  if (DATA_MODE === "api") {
+                    void apiRegistry.customers.setStatus(row.original.id, row.original.status === "ACTIVE" ? "INACTIVE" : "ACTIVE")
+                      .then((updated) => usePosStore.setState((state) => ({ customers: state.customers.map((customer) => customer.id === updated.id ? updated : customer) })))
+                      .then(() => toast.success("Customer status updated"))
+                      .catch((error) => toast.error(error instanceof Error ? error.message : "Unable to update customer status"));
+                  } else {
+                    toggleCustomerStatus(row.original.id);
+                    toast.success("Customer status updated");
+                  }
                 }}
               >
                 <Power className="h-3.5 w-3.5" />
@@ -204,6 +254,11 @@ export default function CustomersPage() {
           }
         />
 
+        {isLoading && customers.length === 0 ? (
+          <div className="rounded-lg border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+            Loading customers from server...
+          </div>
+        ) : (
         <DataTable
           columns={columns}
           data={filteredCustomers}
@@ -234,6 +289,7 @@ export default function CustomersPage() {
             </div>
           }
         />
+        )}
 
         <Modal
           open={Boolean(editing)}
@@ -291,7 +347,7 @@ export default function CustomersPage() {
                 <Button type="button" variant="outline" onClick={() => setPayTarget(null)}>
                   Cancel
                 </Button>
-                <Button type="submit">Record Collection</Button>
+                <Button type="submit" isLoading={isCollecting}>Record Collection</Button>
               </div>
             </form>
           )}

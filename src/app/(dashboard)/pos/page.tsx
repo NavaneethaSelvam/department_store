@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
-import { CustomerType, PaymentMethod, SaleInvoice, SplitPaymentDetail } from "@/types";
+import { CartItem, Customer, CustomerType, PaymentMethod, SaleInvoice, SplitPaymentDetail } from "@/types";
 import { PAYMENT_METHOD_LABELS } from "@/constants";
 import { getSellableItems } from "@/utils/barcode";
 import { formatCurrency } from "@/utils/format";
@@ -29,6 +29,8 @@ import {
   validateProductDiscount,
 } from "@/utils/gst";
 import { quickCustomerSchema } from "@/schemas";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry, PosCatalogItem, PosIntegrationStatus } from "@/services/api/endpoints";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { ManagerAuthModal } from "@/components/shared/ConfirmDialog";
 import { InvoiceViewer } from "@/components/invoices/InvoiceViewer";
@@ -52,7 +54,7 @@ import {
 export default function PosBillingPage() {
   const products = usePosStore((s) => s.products);
   const categories = usePosStore((s) => s.categories);
-  const customers = usePosStore((s) => s.customers);
+  const mockCustomers = usePosStore((s) => s.customers);
   const settings = usePosStore((s) => s.settings);
   const heldBills = usePosStore((s) => s.heldBills);
   const hasPermission = usePosStore((s) => s.hasPermission);
@@ -85,6 +87,11 @@ export default function PosBillingPage() {
   const [productQuery, setProductQuery] = React.useState("");
   const [catFilter, setCatFilter] = React.useState("ALL");
 
+  const [apiStatus, setApiStatus] = React.useState<PosIntegrationStatus | null>(null);
+  const [apiCatalog, setApiCatalog] = React.useState<PosCatalogItem[]>([]);
+  const [apiCustomers, setApiCustomers] = React.useState<Customer[]>([]);
+  const [apiHeldCount, setApiHeldCount] = React.useState<number>(0);
+
   const [paymentMethod, setPaymentMethod] = React.useState<PaymentMethod>("CASH");
   const [paymentReference, setPaymentReference] = React.useState("");
   const [amountTendered, setAmountTendered] = React.useState<string>("");
@@ -106,6 +113,7 @@ export default function PosBillingPage() {
   const [quickCustNameTouched, setQuickCustNameTouched] = React.useState(false);
   const [quickCustMobileTouched, setQuickCustMobileTouched] = React.useState(false);
   const [quickCustAttempted, setQuickCustAttempted] = React.useState(false);
+  const [isCreatingQuickCustomer, setIsCreatingQuickCustomer] = React.useState(false);
   const [customerPhoneQuery, setCustomerPhoneQuery] = React.useState("");
   const [productDiscountDrafts, setProductDiscountDrafts] = React.useState<
     Record<string, string>
@@ -118,24 +126,117 @@ export default function PosBillingPage() {
   );
   const [billDiscountError, setBillDiscountError] = React.useState("");
 
+  const customers = DATA_MODE === "api" ? apiCustomers : mockCustomers;
+  const heldCount = DATA_MODE === "api" ? apiHeldCount : heldBills.length;
   const cur = settings.currencySymbol;
+
+  const loadApiPosContext = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    try {
+      const [status, custRes, heldList, liveSettings] = await Promise.all([
+        apiRegistry.pos.status(),
+        apiRegistry.customers.list({ status: "ACTIVE", limit: 100 }),
+        apiRegistry.pos.heldBills.list(),
+        apiRegistry.settings.get(),
+      ]);
+      setApiStatus(status);
+      setApiCustomers(custRes.items);
+      setApiHeldCount(heldList.length);
+      usePosStore.setState((s) => ({
+        customers: custRes.items,
+        heldBills: heldList,
+        settings: { ...s.settings, ...liveSettings },
+      }));
+
+      if (status.productCatalogAvailable && hasPermission("pos.manual_add")) {
+        const items = await apiRegistry.pos.catalog({ limit: 60 });
+        setApiCatalog(items);
+      } else {
+        setApiCatalog([]);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to initialize POS terminal");
+    }
+  }, [hasPermission]);
+
+  React.useEffect(() => {
+    void loadApiPosContext();
+  }, [loadApiPosContext]);
+
+  // Refresh catalog search from Member 1 catalog adapter when available in API mode
+  React.useEffect(() => {
+    if (DATA_MODE !== "api" || !apiStatus?.productCatalogAvailable || !hasPermission("pos.manual_add")) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void apiRegistry.pos
+        .catalog({
+          search: productQuery.trim() || undefined,
+          categoryId: catFilter === "ALL" ? undefined : catFilter,
+          limit: 60,
+        })
+        .then(setApiCatalog)
+        .catch(() => undefined);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [apiStatus?.productCatalogAvailable, catFilter, hasPermission, productQuery]);
+
   const sellables = React.useMemo(
-    () => getSellableItems(products).filter((s) => s.status === "ACTIVE"),
+    () => (DATA_MODE === "api" ? [] : getSellableItems(products).filter((s) => s.status === "ACTIVE")),
     [products]
   );
 
   const filteredProducts = React.useMemo(() => {
+    if (DATA_MODE === "api") {
+      const q = productQuery.trim().toLowerCase();
+      return apiCatalog
+        .filter((item) => {
+          if (!item.isActive) return false;
+          if (catFilter !== "ALL" && item.categoryId !== catFilter) return false;
+          if (!q) return true;
+          return (
+            item.name.toLowerCase().includes(q) ||
+            item.sku.toLowerCase().includes(q) ||
+            item.barcode.toLowerCase().includes(q)
+          );
+        })
+        .map((item) => ({
+          key: item.sellableKey,
+          name: item.name,
+          variantLabel: item.variantLabel ?? undefined,
+          sku: item.sku,
+          barcode: item.barcode,
+          sellingPrice: item.sellingPrice,
+          currentStock: item.availableStock ?? 0,
+          minStock: 5,
+          raw: item,
+        }));
+    }
+
     const q = productQuery.trim().toLowerCase();
-    return sellables.filter((s) => {
-      if (catFilter !== "ALL" && s.categoryId !== catFilter) return false;
-      if (!q) return true;
-      return (
-        s.name.toLowerCase().includes(q) ||
-        s.sku.toLowerCase().includes(q) ||
-        s.barcode.toLowerCase().includes(q)
-      );
-    });
-  }, [sellables, productQuery, catFilter]);
+    return sellables
+      .filter((s) => {
+        if (catFilter !== "ALL" && s.categoryId !== catFilter) return false;
+        if (!q) return true;
+        return (
+          s.name.toLowerCase().includes(q) ||
+          s.sku.toLowerCase().includes(q) ||
+          s.barcode.toLowerCase().includes(q)
+        );
+      })
+      .map((s) => ({
+        key: s.key,
+        name: s.name,
+        variantLabel: s.variantLabel,
+        sku: s.sku,
+        barcode: s.barcode,
+        sellingPrice: s.sellingPrice,
+        currentStock: s.currentStock,
+        minStock: s.minStock,
+        raw: null as PosCatalogItem | null,
+      }));
+  }, [apiCatalog, catFilter, productQuery, sellables]);
+
   const customerSuggestions = React.useMemo(() => {
     const query = normalizeCustomerPhone(customerPhoneQuery);
     if (!query) return [];
@@ -207,9 +308,76 @@ export default function PosBillingPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [posCart.length]);
 
-  const handleBarcodeSubmit = (e: React.FormEvent) => {
+  const addApiCatalogItemToCart = (item: PosCatalogItem, qty = 1) => {
+    const maxAvail = item.availableStock ?? 999999;
+    const existing = posCart.find((c) => c.sellableKey === item.sellableKey);
+    const nextQty = (existing?.quantity || 0) + qty;
+    if (apiStatus?.inventoryAvailable && nextQty > maxAvail) {
+      toast.error(`Insufficient stock for ${item.name}. Available: ${maxAvail} ${item.unit}`);
+      return false;
+    }
+
+    const nextCart: CartItem[] = existing
+      ? posCart.map((c) =>
+          c.sellableKey === item.sellableKey
+            ? { ...c, quantity: nextQty, maxStock: maxAvail }
+            : c
+        )
+      : [
+          ...posCart,
+          {
+            sellableKey: item.sellableKey,
+            productId: item.productId,
+            variantId: item.variantId ?? undefined,
+            name: item.name,
+            variantLabel: item.variantLabel ?? undefined,
+            sku: item.sku,
+            barcode: item.barcode,
+            hsnCode: item.hsnCode,
+            unit: item.unit,
+            quantity: qty,
+            unitPrice: item.sellingPrice,
+            mrp: item.mrp,
+            purchasePrice: item.purchasePrice,
+            discountType: "FLAT",
+            discountValue: 0,
+            gstRate: item.gstRate,
+            maxStock: maxAvail,
+          },
+        ];
+
+    usePosStore.setState({ posCart: nextCart });
+    return true;
+  };
+
+  const handleBarcodeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setScanError(null);
+
+    if (DATA_MODE === "api") {
+      const code = barcodeInput.trim();
+      if (!code) {
+        setScanError("Scan or enter a barcode");
+        return;
+      }
+      try {
+        const resolved = await apiRegistry.pos.resolveBarcode(code);
+        if (addApiCatalogItemToCart(resolved, 1)) {
+          toast.success(`Added ${resolved.name}`, { duration: 1400 });
+          setBarcodeInput("");
+        }
+      } catch (error) {
+        const msg =
+          error instanceof Error
+            ? error.message
+            : "Barcode resolution failed (Member 1 ProductCatalogPort unavailable)";
+        setScanError(msg);
+        toast.error(msg);
+      }
+      barcodeInputRef.current?.focus();
+      return;
+    }
+
     const res = addToCartByBarcode(barcodeInput);
     if (res.ok && res.data) {
       toast.success(`Added ${res.data.name}`, { duration: 1400 });
@@ -219,6 +387,28 @@ export default function PosBillingPage() {
       toast.error(res.error);
     }
     barcodeInputRef.current?.focus();
+  };
+
+  const handleUpdateQty = (item: CartItem, nextQty: number) => {
+    if (DATA_MODE === "api") {
+      if (nextQty <= 0) {
+        removeFromCart(item.sellableKey);
+        return;
+      }
+      if (apiStatus?.inventoryAvailable && nextQty > item.maxStock) {
+        toast.error(`Only ${item.maxStock} ${item.unit || "units"} available in sellable stock`);
+        return;
+      }
+      usePosStore.setState((s) => ({
+        posCart: s.posCart.map((c) =>
+          c.sellableKey === item.sellableKey ? { ...c, quantity: nextQty } : c
+        ),
+      }));
+      return;
+    }
+
+    const res = updateCartItemQty(item.sellableKey, nextQty);
+    if (!res.ok) toast.error(res.error);
   };
 
   const handleBillDiscountChange = (type: "PERCENT" | "FLAT", rawValue: string) => {
@@ -361,7 +551,7 @@ export default function PosBillingPage() {
     );
   });
 
-  const handleCompleteSale = () => {
+  const handleCompleteSale = async () => {
     if (isSubmittingSale) return;
     if (billDiscountError) {
       toast.error(billDiscountError);
@@ -378,6 +568,39 @@ export default function PosBillingPage() {
 
     setIsSubmittingSale(true);
     const idempotencyKey = `SALE-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    if (DATA_MODE === "api") {
+      try {
+        const created = await apiRegistry.pos.checkout({
+          items: posCart.map((c) => ({
+            sellableKey: c.sellableKey,
+            quantity: c.quantity,
+            discountType: c.discountType,
+            discountValue: c.discountValue,
+          })),
+          customerId: posCustomerId || undefined,
+          billDiscountType: posBillDiscountType,
+          billDiscountValue: posBillDiscountValue,
+          isInterState: posIsInterState,
+          paymentMethod,
+          paymentReference: paymentReference.trim() || undefined,
+          splitPayments:
+            paymentMethod === "SPLIT" ? splitPayments.filter((s) => s.amount > 0) : undefined,
+          amountTendered: paymentMethod === "CASH" ? Number(amountTendered || 0) : undefined,
+          idempotencyKey,
+        });
+        clearCart();
+        setPaymentReference("");
+        setCompletedInvoice(created);
+        toast.success(`Invoice ${created.invoiceNumber} generated!`);
+        void loadApiPosContext();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Could not complete sale");
+      } finally {
+        setIsSubmittingSale(false);
+      }
+      return;
+    }
 
     const res = completeSale({
       paymentMethod,
@@ -398,8 +621,29 @@ export default function PosBillingPage() {
     setCompletedInvoice(res.data);
   };
 
-  const handleHoldBill = (e: React.FormEvent) => {
+  const handleHoldBill = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (DATA_MODE === "api") {
+      try {
+        const created = await apiRegistry.pos.heldBills.create({
+          label: holdLabel.trim() || undefined,
+          customerId: posCustomerId || undefined,
+          items: posCart,
+          billDiscountType: posBillDiscountType,
+          billDiscountValue: posBillDiscountValue,
+          isInterState: posIsInterState,
+        });
+        clearCart();
+        setHoldLabel("");
+        setHoldModalOpen(false);
+        toast.success(`Bill held (${created.label}). Stock unchanged.`);
+        void loadApiPosContext();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to hold bill");
+      }
+      return;
+    }
+
     const res = holdCurrentBill(holdLabel);
     if (res.ok) {
       toast.success(`Bill held (${res.data?.label}). Stock unchanged.`);
@@ -411,12 +655,14 @@ export default function PosBillingPage() {
   };
 
   const handleCancelAuthorized = (authorizerName: string, reason: string) => {
-    logAudit("POS", "CART_CANCELLED", "ACTIVE_CART", `Cancelled POS cart by ${authorizerName}: ${reason}`);
+    if (DATA_MODE !== "api") {
+      logAudit("POS", "CART_CANCELLED", "ACTIVE_CART", `Cancelled POS cart by ${authorizerName}: ${reason}`);
+    }
     clearCart();
     toast.info("Active POS bill cancelled");
   };
 
-  const handleQuickCreateCustomer = (e: React.FormEvent) => {
+  const handleQuickCreateCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     setQuickCustAttempted(true);
     const parsedDetails = quickCustomerSchema.safeParse({
@@ -446,6 +692,38 @@ export default function PosBillingPage() {
       setQuickCustOpen(false);
       return;
     }
+
+    if (DATA_MODE === "api") {
+      setIsCreatingQuickCustomer(true);
+      try {
+        const created = await apiRegistry.customers.create({
+          name: parsedDetails.data.name,
+          mobile: parsedDetails.data.mobile,
+          customerType: quickCustType,
+          creditEnabled: false,
+          creditLimit: 0,
+        });
+        setApiCustomers((prev) => [created, ...prev]);
+        usePosStore.setState((s) => ({
+          customers: [created, ...s.customers.filter((c) => c.id !== created.id)],
+        }));
+        setPosCustomer(created.id);
+        toast.success(`Selected customer ${created.name}`);
+        setQuickCustName("");
+        setQuickCustMobile("");
+        setQuickCustType("B2C");
+        setQuickCustAttempted(false);
+        setQuickCustNameTouched(false);
+        setQuickCustMobileTouched(false);
+        setQuickCustOpen(false);
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to create customer");
+      } finally {
+        setIsCreatingQuickCustomer(false);
+      }
+      return;
+    }
+
     const res = createQuickCustomer({
       name: parsedDetails.data.name,
       mobile: parsedDetails.data.mobile,
@@ -477,9 +755,20 @@ export default function PosBillingPage() {
   return (
     <PermissionGuard permission="pos.access">
       <div className="space-y-4">
+        {DATA_MODE === "api" && apiStatus && !apiStatus.productCatalogAvailable && (
+          <div className="flex flex-col gap-1 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 no-print">
+            <p className="font-semibold">
+              Member 1 Product Catalog &amp; Inventory Integration Pending
+            </p>
+            <p className="text-xs opacity-90">
+              {apiStatus.pendingDependencies.join(" · ")}. Live catalog lookup and barcode scanning return HTTP 503 until Member 1 implements Products &amp; Inventory adapters. Customer selection, Held Bills, Sales History, and Credit collections remain active.
+            </p>
+          </div>
+        )}
+
         {/* Top Scanner & Quick Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3.5 shadow-sm no-print">
-          <form onSubmit={handleBarcodeSubmit} className="flex flex-1 items-center gap-2.5 min-w-[260px]">
+          <form onSubmit={(e) => void handleBarcodeSubmit(e)} className="flex flex-1 items-center gap-2.5 min-w-[260px]">
             <div className="relative flex-1">
               <Barcode className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-primary" />
               <Input
@@ -501,7 +790,7 @@ export default function PosBillingPage() {
             <Link href="/pos/held">
               <Button variant="outline">
                 <PauseCircle className="h-4 w-4 text-amber-600" />
-                Hold Bills ({heldBills.length})
+                Hold Bills ({heldCount})
               </Button>
             </Link>
             <Link href="/pos/history">
@@ -615,10 +904,7 @@ export default function PosBillingPage() {
                                 size="icon"
                                 variant="outline"
                                 className="h-9 w-8"
-                                onClick={() => {
-                                  const res = updateCartItemQty(item.sellableKey, item.quantity - 1);
-                                  if (!res.ok) toast.error(res.error);
-                                }}
+                                onClick={() => handleUpdateQty(item, item.quantity - 1)}
                               >
                                 <Minus className="h-4 w-4" />
                               </Button>
@@ -627,13 +913,7 @@ export default function PosBillingPage() {
                                 min={1}
                                 max={item.maxStock}
                                 value={item.quantity}
-                                onChange={(e) => {
-                                  const res = updateCartItemQty(
-                                    item.sellableKey,
-                                    Number(e.target.value)
-                                  );
-                                  if (!res.ok) toast.error(res.error);
-                                }}
+                                onChange={(e) => handleUpdateQty(item, Number(e.target.value))}
                                 className="h-9 w-12 px-1 text-center text-[13px] tabular-nums"
                               />
                               <Button
@@ -641,10 +921,7 @@ export default function PosBillingPage() {
                                 size="icon"
                                 variant="outline"
                                 className="h-9 w-8"
-                                onClick={() => {
-                                  const res = updateCartItemQty(item.sellableKey, item.quantity + 1);
-                                  if (!res.ok) toast.error(res.error);
-                                }}
+                                onClick={() => handleUpdateQty(item, item.quantity + 1)}
                               >
                                 <Plus className="h-4 w-4" />
                               </Button>
@@ -743,59 +1020,77 @@ export default function PosBillingPage() {
                     disabled={!hasPermission("pos.manual_add")}
                   />
                 </div>
-                <Select
-                  value={catFilter}
-                  onChange={(e) => setCatFilter(e.target.value)}
-                  className="sm:w-52"
-                >
-                  <option value="ALL">All Categories</option>
-                  {categories
-                    .filter((c) => c.status === "ACTIVE")
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                </Select>
+                {DATA_MODE !== "api" && (
+                  <Select
+                    value={catFilter}
+                    onChange={(e) => setCatFilter(e.target.value)}
+                    className="sm:w-52"
+                  >
+                    <option value="ALL">All Categories</option>
+                    {categories
+                      .filter((c) => c.status === "ACTIVE")
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                  </Select>
+                )}
               </div>
 
-              <div className="grid max-h-72 grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3 md:grid-cols-4">
-                {filteredProducts.map((item) => {
-                  const out = item.currentStock <= 0;
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      disabled={out || !hasPermission("pos.manual_add")}
-                      onClick={() => {
-                        const res = addToCartByKey(item.key, 1);
-                        if (!res.ok) toast.error(res.error);
-                      }}
-                      className="flex flex-col justify-between rounded-lg border border-border bg-background p-3 text-left transition-colors hover:border-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <div>
-                        <p className="line-clamp-2 text-[15px] font-semibold leading-snug">
-                          {item.name}
-                        </p>
-                        {item.variantLabel && (
-                          <p className="mt-0.5 text-xs font-medium text-primary">{item.variantLabel}</p>
-                        )}
-                        <p className="mt-1 font-mono text-xs text-muted-foreground">
-                          {item.barcode}
-                        </p>
-                      </div>
-                      <div className="mt-2.5 flex items-center justify-between gap-2">
-                        <span className="text-[15px] font-bold tabular-nums">
-                          {formatCurrency(item.sellingPrice, cur)}
-                        </span>
-                        <Badge variant={out ? "danger" : item.currentStock <= item.minStock ? "warning" : "secondary"} className="text-xs">
-                          {out ? "Out" : `${item.currentStock}`}
-                        </Badge>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              {DATA_MODE === "api" && (!apiStatus || !apiStatus.productCatalogAvailable) ? (
+                <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                  No catalog products loaded because Member 1&apos;s Product Catalog service (`ProductCatalogPort`) has not been integrated yet.
+                </div>
+              ) : filteredProducts.length === 0 ? (
+                <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                  No matching active products found.
+                </div>
+              ) : (
+                <div className="grid max-h-72 grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3 md:grid-cols-4">
+                  {filteredProducts.map((item) => {
+                    const out = DATA_MODE === "api"
+                      ? Boolean(apiStatus?.inventoryAvailable && item.currentStock <= 0)
+                      : item.currentStock <= 0;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        disabled={out || !hasPermission("pos.manual_add")}
+                        onClick={() => {
+                          if (DATA_MODE === "api" && item.raw) {
+                            addApiCatalogItemToCart(item.raw, 1);
+                          } else {
+                            const res = addToCartByKey(item.key, 1);
+                            if (!res.ok) toast.error(res.error);
+                          }
+                        }}
+                        className="flex flex-col justify-between rounded-lg border border-border bg-background p-3 text-left transition-colors hover:border-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <div>
+                          <p className="line-clamp-2 text-[15px] font-semibold leading-snug">
+                            {item.name}
+                          </p>
+                          {item.variantLabel && (
+                            <p className="mt-0.5 text-xs font-medium text-primary">{item.variantLabel}</p>
+                          )}
+                          <p className="mt-1 font-mono text-xs text-muted-foreground">
+                            {item.barcode}
+                          </p>
+                        </div>
+                        <div className="mt-2.5 flex items-center justify-between gap-2">
+                          <span className="text-[15px] font-bold tabular-nums">
+                            {formatCurrency(item.sellingPrice, cur)}
+                          </span>
+                          <Badge variant={out ? "danger" : item.currentStock <= item.minStock ? "warning" : "secondary"} className="text-xs">
+                            {out ? "Out" : `${item.currentStock}`}
+                          </Badge>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </Card>
           </div>
 
@@ -909,7 +1204,7 @@ export default function PosBillingPage() {
 
               {/* Bill-level Discount */}
               <div className="space-y-2">
-                <Label>Bill Discount (Cashier limit: 20%)</Label>
+                <Label>Bill Discount (Cashier limit: {settings.cashierMaxDiscountPercent ?? 20}%)</Label>
                 <div className="flex gap-2">
                   <Input
                     type="text"
@@ -1098,7 +1393,7 @@ export default function PosBillingPage() {
                   type="button"
                   variant="success"
                   size="lg"
-                  onClick={handleCompleteSale}
+                  onClick={() => void handleCompleteSale()}
                   isLoading={isSubmittingSale}
                   disabled={
                     posCart.length === 0 ||
@@ -1122,7 +1417,7 @@ export default function PosBillingPage() {
           description="Suspends this bill without deducting stock so you can resume it later."
           size="sm"
         >
-          <form onSubmit={handleHoldBill} className="space-y-4">
+          <form onSubmit={(e) => void handleHoldBill(e)} className="space-y-4">
             <div className="space-y-1.5">
               <Label>Reference Label / Customer Note</Label>
               <Input
@@ -1148,7 +1443,7 @@ export default function PosBillingPage() {
           title="Quick Register Customer"
           size="sm"
         >
-          <form onSubmit={handleQuickCreateCustomer} className="space-y-4">
+          <form onSubmit={(e) => void handleQuickCreateCustomer(e)} className="space-y-4">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label requiredMark>Customer Name</Label>
@@ -1218,7 +1513,7 @@ export default function PosBillingPage() {
               <Button type="button" variant="outline" onClick={() => setQuickCustOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={!quickCustValid}>
+              <Button type="submit" disabled={!quickCustValid || isCreatingQuickCustomer} isLoading={isCreatingQuickCustomer}>
                 Save &amp; Select
               </Button>
             </div>
@@ -1231,7 +1526,7 @@ export default function PosBillingPage() {
           onClose={() => setCancelAuthOpen(false)}
           onAuthorized={handleCancelAuthorized}
           title="Authorize Bill Cancellation"
-          description="Cancelling an active billing session requires manager authorization."
+          description="Cancelling an active billing session requires authorization."
         />
 
         {/* Generated GST Invoice Modal */}

@@ -8,6 +8,8 @@ import { usePosStore } from "@/store/usePosStore";
 import { AuditLog, AuditModule } from "@/types";
 import { formatDateTime } from "@/utils/format";
 import { exportToExcel } from "@/utils/export";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { DataTable } from "@/components/shared/DataTable";
@@ -24,6 +26,7 @@ const MODULES: AuditModule[] = [
   "BARCODE",
   "POS",
   "INVOICES",
+  "PAYMENTS",
   "PURCHASES",
   "INVENTORY",
   "CUSTOMERS",
@@ -35,17 +38,42 @@ const MODULES: AuditModule[] = [
 ];
 
 export default function AuditLogsPage() {
-  const auditLogs = usePosStore((s) => s.auditLogs);
+  const mockAuditLogs = usePosStore((s) => s.auditLogs);
+  const [apiLogs, setApiLogs] = React.useState<AuditLog[]>([]);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
   const [moduleFilter, setModuleFilter] = React.useState<"ALL" | AuditModule>("ALL");
   const [dateFilter, setDateFilter] = React.useState("");
 
+  const loadLogs = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const res = await apiRegistry.audit.list({
+        module: moduleFilter === "ALL" ? undefined : moduleFilter,
+        fromDate: dateFilter || undefined,
+        toDate: dateFilter || undefined,
+        limit: 100,
+      });
+      setApiLogs(res.items);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load audit logs");
+    } finally {
+      setLoading(false);
+    }
+  }, [dateFilter, moduleFilter]);
+
+  React.useEffect(() => {
+    void loadLogs();
+  }, [loadLogs]);
+
   const filtered = React.useMemo(() => {
-    return auditLogs.filter((log) => {
+    if (DATA_MODE === "api") return apiLogs;
+    return mockAuditLogs.filter((log) => {
       if (moduleFilter !== "ALL" && log.module !== moduleFilter) return false;
       if (dateFilter && log.createdAt.slice(0, 10) !== dateFilter) return false;
       return true;
     });
-  }, [auditLogs, moduleFilter, dateFilter]);
+  }, [apiLogs, dateFilter, mockAuditLogs, moduleFilter]);
 
   const columns: ColumnDef<AuditLog>[] = [
     {
@@ -126,6 +154,7 @@ export default function AuditLogsPage() {
         <DataTable
           columns={columns}
           data={filtered}
+          isLoading={loading && filtered.length === 0}
           searchPlaceholder="Search by user, action, reference, or details..."
           toolbarExtras={
             <div className="flex flex-wrap gap-2">
@@ -138,7 +167,7 @@ export default function AuditLogsPage() {
               <Select
                 value={moduleFilter}
                 onChange={(e) => setModuleFilter(e.target.value as "ALL" | AuditModule)}
-                className="w-40"
+                className="w-44"
               >
                 <option value="ALL">All Modules</option>
                 {MODULES.map((m) => (

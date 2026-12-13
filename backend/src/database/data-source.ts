@@ -1,5 +1,8 @@
 import { DataSource } from 'typeorm';
 import { CreateUsersForAuthentication1710000000000 } from './migrations/1710000000000-CreateUsersForAuthentication';
+import { CreateCustomers1710000001000 } from './migrations/1710000001000-CreateCustomers';
+import { CreateMember2CoreTables1710000002000 } from './migrations/1710000002000-CreateMember2CoreTables';
+import { CreateCatalogPurchasesInventory1710000003000 } from './migrations/1710000003000-CreateCatalogPurchasesInventory';
 
 const TARGET_DATABASE = 'departmental_store_pos';
 
@@ -21,7 +24,12 @@ export const AppDataSource = new DataSource({
   synchronize: false,
   migrationsRun: false,
   migrationsTableName: 'migrations',
-  migrations: [CreateUsersForAuthentication1710000000000],
+  migrations: [
+    CreateUsersForAuthentication1710000000000,
+    CreateCustomers1710000001000,
+    CreateMember2CoreTables1710000002000,
+    CreateCatalogPurchasesInventory1710000003000,
+  ],
   logging: false,
 });
 

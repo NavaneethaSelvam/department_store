@@ -8,6 +8,8 @@ import { PAYMENT_METHOD_LABELS } from "@/constants";
 import { usePosStore } from "@/store/usePosStore";
 import { formatCurrency, formatDateTime } from "@/utils/format";
 import { downloadInvoicePdf } from "@/utils/export";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { printerAdapter } from "@/services/hardware/printerAdapter";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -26,17 +28,62 @@ export function InvoiceViewer({
   const settings = usePosStore((s) => s.settings);
   const incrementInvoiceReprint = usePosStore((s) => s.incrementInvoiceReprint);
   const [layout, setLayout] = React.useState<"A4" | "THERMAL">("A4");
+  const [localReprintCount, setLocalReprintCount] = React.useState(invoice.reprintCount);
   const cur = settings.currencySymbol;
   const paymentStatus = invoice.creditAmount > 0 ? "Due" : "Paid";
+  const snapshotStoreName = invoice.storeSnapshot?.storeName ?? settings.storeName;
+  const snapshotStoreAddress = invoice.storeSnapshot?.storeAddress ?? settings.storeAddress;
+  const snapshotGstin = invoice.storeSnapshot?.gstin ?? settings.gstin;
+  const snapshotFooter =
+    invoice.storeSnapshot?.invoiceFooter ||
+    settings.invoiceFooter ||
+    `Thank you for shopping with ${snapshotStoreName}! Goods once sold can be returned with original invoice per store policy.`;
+
+  React.useEffect(() => {
+    setLocalReprintCount(invoice.reprintCount);
+  }, [invoice.id, invoice.reprintCount]);
 
   const handlePrint = async (duplicateCopy: boolean) => {
     if (duplicateCopy) {
-      incrementInvoiceReprint(invoice.id);
-      onReprintLogged?.();
+      if (DATA_MODE === "api") {
+        try {
+          const res = await apiRegistry.sales.print(invoice.id, {
+            format: layout === "THERMAL" ? "thermal" : "a4",
+            reprint: true,
+          });
+          setLocalReprintCount(res.invoice.reprintCount);
+          onReprintLogged?.();
+        } catch (error) {
+          toast.error(error instanceof Error ? error.message : "Unable to log duplicate reprint");
+          return;
+        }
+      } else {
+        incrementInvoiceReprint(invoice.id);
+        onReprintLogged?.();
+      }
     }
     const res = await printerAdapter.printReceipt(invoice, settings);
     if (res.ok) toast.success(res.message);
     else toast.warning(res.message);
+  };
+
+  const handleDownloadPdf = async () => {
+    const dup = isDuplicate || localReprintCount > 0;
+    if (DATA_MODE === "api") {
+      try {
+        await apiRegistry.sales.downloadPdf(
+          invoice.id,
+          `${invoice.invoiceNumber}${dup ? "-DUPLICATE" : ""}.pdf`,
+          false,
+        );
+        toast.success("Downloaded server-generated GST Invoice PDF");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to download GST Invoice PDF");
+      }
+      return;
+    }
+    downloadInvoicePdf(invoice, settings, dup);
+    toast.success("Downloaded GST Invoice PDF");
   };
 
   return (
@@ -65,8 +112,7 @@ export function InvoiceViewer({
             size="xs"
             variant="outline"
             onClick={() => {
-              downloadInvoicePdf(invoice, settings, isDuplicate || invoice.reprintCount > 0);
-              toast.success("Downloaded GST Invoice PDF");
+              void handleDownloadPdf();
             }}
           >
             <Download className="h-3.5 w-3.5" />
@@ -90,19 +136,19 @@ export function InvoiceViewer({
         >
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-4">
             <div>
-              <h2 className="text-xl font-bold">{settings.storeName}</h2>
-              <p className="max-w-sm text-sm text-slate-600">{settings.storeAddress}</p>
+              <h2 className="text-xl font-bold">{snapshotStoreName}</h2>
+              <p className="max-w-sm text-sm text-slate-600">{snapshotStoreAddress}</p>
               <p className="mt-1 text-sm text-slate-700">
-                Phone: {settings.storePhone} · GSTIN: <strong>{settings.gstin}</strong>
+                Phone: {settings.storePhone} · GSTIN: <strong>{snapshotGstin}</strong>
               </p>
             </div>
             <div className="text-right">
               <p className="text-lg font-bold uppercase tracking-wide text-blue-900">
                 Tax Invoice
               </p>
-              {(isDuplicate || invoice.reprintCount > 0) && (
+              {(isDuplicate || localReprintCount > 0) && (
                 <Badge variant="warning" className="mt-1">
-                  DUPLICATE COPY (Reprints: {invoice.reprintCount})
+                  DUPLICATE COPY (Reprints: {localReprintCount})
                 </Badge>
               )}
               {invoice.status === "CANCELLED" && (
@@ -253,7 +299,7 @@ export function InvoiceViewer({
           </div>
 
           <p className="mt-5 border-t border-dashed border-slate-300 pt-3 text-center text-sm text-slate-500">
-            Thank you for shopping with {settings.storeName}! Goods once sold can be returned with original invoice per store policy.
+            {snapshotFooter}
           </p>
         </div>
       ) : (
@@ -266,11 +312,11 @@ export function InvoiceViewer({
           data-receipt-width={settings.printerConfig.receiptWidth}
         >
           <div className="border-b border-dashed border-slate-400 pb-2 text-center">
-            <p className="text-xs font-bold uppercase">{settings.storeName}</p>
-            <p className="text-[10px] leading-tight">{settings.storeAddress}</p>
+            <p className="text-xs font-bold uppercase">{snapshotStoreName}</p>
+            <p className="text-[10px] leading-tight">{snapshotStoreAddress}</p>
             <p className="text-[10px]">Ph: {settings.storePhone}</p>
-            <p className="text-[10px]">GSTIN: {settings.gstin}</p>
-            {(isDuplicate || invoice.reprintCount > 0) && (
+            <p className="text-[10px]">GSTIN: {snapshotGstin}</p>
+            {(isDuplicate || localReprintCount > 0) && (
               <p className="mt-1 font-bold">*** DUPLICATE COPY ***</p>
             )}
           </div>

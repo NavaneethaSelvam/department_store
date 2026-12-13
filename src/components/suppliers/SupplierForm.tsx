@@ -13,6 +13,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 type SupplierValues = z.infer<typeof supplierSchema>;
 
@@ -55,7 +57,19 @@ export function SupplierForm({
         },
   });
 
-  const onSubmit = (values: SupplierValues) => {
+  const onSubmit = async (values: SupplierValues) => {
+    if (DATA_MODE === "api") {
+      try {
+        const saved = initialSupplier
+          ? await apiRegistry.suppliers.update(initialSupplier.id, values)
+          : await apiRegistry.suppliers.create(values);
+        const mapped = { id: saved.id, name: saved.name, contactPerson: (saved as any).contact_person ?? "", mobile: saved.mobile, email: saved.email ?? undefined, address: saved.address ?? "", gstin: saved.gstin ?? undefined, openingBalance: Number((saved as any).opening_balance ?? 0), outstandingBalance: Number((saved as any).outstanding_balance ?? 0), status: saved.status, createdAt: (saved as any).created_at ?? new Date().toISOString() };
+        usePosStore.setState((state) => ({ suppliers: initialSupplier ? state.suppliers.map((item) => item.id === mapped.id ? mapped : item) : [...state.suppliers, mapped] }));
+        toast.success(initialSupplier ? "Supplier updated" : "Supplier registered");
+        onSuccess(mapped);
+      } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to save supplier"); }
+      return;
+    }
     const res = saveSupplier({
       id: initialSupplier?.id,
       ...values,

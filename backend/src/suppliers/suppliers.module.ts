@@ -1,0 +1,2 @@
+import { Module } from '@nestjs/common'; import { SuppliersController } from './suppliers.controller'; import { SuppliersService } from './suppliers.service'; import { SupplierPaymentsController } from './supplier-payments.controller'; import { SupplierPaymentsService } from './supplier-payments.service';
+@Module({controllers:[SuppliersController,SupplierPaymentsController],providers:[SuppliersService,SupplierPaymentsService],exports:[SuppliersService,SupplierPaymentsService]}) export class SuppliersModule{}

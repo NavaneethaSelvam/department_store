@@ -5,8 +5,11 @@ import { useRouter } from "next/navigation";
 import { Play, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
+import { HeldBill } from "@/types";
 import { formatCurrency, formatDateTime } from "@/utils/format";
 import { calculateCartTotals } from "@/utils/gst";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { EmptyState } from "@/components/shared/EmptyState";
@@ -17,13 +20,54 @@ import Link from "next/link";
 
 export default function HeldBillsPage() {
   const router = useRouter();
-  const heldBills = usePosStore((s) => s.heldBills);
+  const mockHeldBills = usePosStore((s) => s.heldBills);
   const settings = usePosStore((s) => s.settings);
   const resumeHeldBill = usePosStore((s) => s.resumeHeldBill);
   const deleteHeldBill = usePosStore((s) => s.deleteHeldBill);
   const cur = settings.currencySymbol;
 
-  const handleResume = (id: string) => {
+  const [apiHeldBills, setApiHeldBills] = React.useState<HeldBill[]>([]);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
+
+  const loadHeldBills = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const list = await apiRegistry.pos.heldBills.list();
+      setApiHeldBills(list);
+      usePosStore.setState({ heldBills: list });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to load held bills");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadHeldBills();
+  }, [loadHeldBills]);
+
+  const heldBills = DATA_MODE === "api" ? apiHeldBills : mockHeldBills;
+
+  const handleResume = async (id: string) => {
+    if (DATA_MODE === "api") {
+      try {
+        const bill = await apiRegistry.pos.heldBills.resume(id);
+        usePosStore.setState({
+          posCart: bill.items,
+          posCustomerId: bill.customerId ?? null,
+          posBillDiscountType: bill.billDiscountType,
+          posBillDiscountValue: bill.billDiscountValue,
+          posIsInterState: bill.isInterState,
+        });
+        toast.success("Held bill restored to POS billing cart");
+        router.push("/pos");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to resume held bill");
+      }
+      return;
+    }
+
     const res = resumeHeldBill(id);
     if (res.ok) {
       toast.success("Held bill restored to POS billing cart");
@@ -31,6 +75,21 @@ export default function HeldBillsPage() {
     } else {
       toast.error(res.error);
     }
+  };
+
+  const handleDiscard = async (id: string) => {
+    if (DATA_MODE === "api") {
+      try {
+        await apiRegistry.pos.heldBills.discard(id);
+        toast.info("Held bill discarded");
+        await loadHeldBills();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to discard held bill");
+      }
+      return;
+    }
+    deleteHeldBill(id);
+    toast.info("Held bill discarded");
   };
 
   return (
@@ -50,7 +109,13 @@ export default function HeldBillsPage() {
           }
         />
 
-        {heldBills.length === 0 ? (
+        {loading && heldBills.length === 0 ? (
+          <Card>
+            <CardContent className="p-8 text-center text-sm text-muted-foreground">
+              Loading held bills...
+            </CardContent>
+          </Card>
+        ) : heldBills.length === 0 ? (
           <EmptyState
             title="No Held Bills"
             description="Bills suspended during checkout using 'Hold Bill' appear here for resumption."
@@ -104,7 +169,7 @@ export default function HeldBillsPage() {
                       <Button
                         size="sm"
                         className="flex-1"
-                        onClick={() => handleResume(bill.id)}
+                        onClick={() => void handleResume(bill.id)}
                       >
                         <Play className="h-3.5 w-3.5" />
                         Resume in POS
@@ -112,10 +177,7 @@ export default function HeldBillsPage() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => {
-                          deleteHeldBill(bill.id);
-                          toast.info("Held bill discarded");
-                        }}
+                        onClick={() => void handleDiscard(bill.id)}
                       >
                         <Trash2 className="h-4 w-4 text-destructive" />
                       </Button>

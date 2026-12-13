@@ -23,7 +23,8 @@ import {
 import { INDIAN_STATES, LABEL_TEMPLATES, PAYMENT_METHOD_LABELS } from "@/constants";
 import { printerAdapter } from "@/services/hardware/printerAdapter";
 import { formatDateTime } from "@/utils/format";
-import { MAX_BILL_DISCOUNT_PERCENT } from "@/utils/gst";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
@@ -49,6 +50,39 @@ export default function SettingsPage() {
   const [taxRatesStr, setTaxRatesStr] = React.useState(settings.taxRates.join(", "));
   const [unitsStr, setUnitsStr] = React.useState(settings.productUnits.join(", "));
   const [resetConfirmOpen, setResetConfirmOpen] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+
+  const [gstConfig, setGstConfig] = React.useState<{
+    legalName: string;
+    isCompositionScheme: boolean;
+    defaultTaxInclusive: boolean;
+    roundingMode: "NEAREST_RUPEE" | "EXACT_PAISE";
+  }>({
+    legalName: settings.storeName,
+    isCompositionScheme: false,
+    defaultTaxInclusive: true,
+    roundingMode: "NEAREST_RUPEE",
+  });
+
+  React.useEffect(() => {
+    if (DATA_MODE !== "api") return;
+    void Promise.all([apiRegistry.settings.get(), apiRegistry.settings.getGst()])
+      .then(([liveSettings, liveGst]) => {
+        usePosStore.setState((s) => ({ settings: { ...s.settings, ...liveSettings } }));
+        setForm((prev) => ({ ...prev, ...liveSettings }));
+        setTaxRatesStr(liveSettings.taxRates.join(", "));
+        setUnitsStr(liveSettings.productUnits.join(", "));
+        setGstConfig({
+          legalName: String(liveGst.legalName ?? liveSettings.storeName),
+          isCompositionScheme: Boolean(liveGst.isCompositionScheme),
+          defaultTaxInclusive: liveGst.defaultTaxInclusive !== false,
+          roundingMode: (liveGst.roundingMode as "NEAREST_RUPEE" | "EXACT_PAISE") || "NEAREST_RUPEE",
+        });
+      })
+      .catch((error) => {
+        toast.error(error instanceof Error ? error.message : "Failed to load store settings");
+      });
+  }, []);
 
   React.useEffect(() => {
     setForm(settings);
@@ -56,7 +90,7 @@ export default function SettingsPage() {
     setUnitsStr(settings.productUnits.join(", "));
   }, [settings]);
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsedRates = taxRatesStr
       .split(",")
@@ -67,10 +101,68 @@ export default function SettingsPage() {
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const nextTaxRates = parsedRates.length > 0 ? parsedRates : settings.taxRates;
+    const nextUnits = parsedUnits.length > 0 ? parsedUnits : settings.productUnits;
+    const stateCode = (form.storeStateCode || form.gstin.slice(0, 2) || "29").trim();
+
+    if (DATA_MODE === "api") {
+      setSaving(true);
+      try {
+        const updatedSettings = await apiRegistry.settings.update({
+          storeName: form.storeName,
+          storeTagline: form.storeTagline,
+          storeLogoUrl: form.storeLogoUrl || null,
+          storeAddress: form.storeAddress,
+          storeState: form.storeState,
+          storeStateCode: stateCode,
+          storePhone: form.storePhone,
+          storeEmail: form.storeEmail,
+          gstin: form.gstin,
+          invoicePrefix: form.invoicePrefix,
+          nextInvoiceNumber: Number(form.nextInvoiceNumber),
+          invoiceFooter: form.invoiceFooter || "",
+          currencySymbol: form.currencySymbol,
+          currencyCode: form.currencyCode,
+          taxRates: nextTaxRates,
+          productUnits: nextUnits,
+          defaultBarcodeFormat: form.defaultBarcodeFormat,
+          defaultLabelSize: form.defaultLabelSize,
+          labelShowStoreName: form.labelShowStoreName,
+          labelShowSku: form.labelShowSku,
+          printerConfig: form.printerConfig,
+          enabledPaymentMethods: form.enabledPaymentMethods,
+          cashierMaxDiscountPercent: Number(form.cashierMaxDiscountPercent ?? 20),
+          defaultLowStockThreshold: Number(form.defaultLowStockThreshold),
+          expiryAlertDays: Number(form.expiryAlertDays),
+          costValuationMethod: form.costValuationMethod,
+        } as Partial<typeof settings>);
+
+        await apiRegistry.settings.updateGst({
+          gstin: form.gstin,
+          legalName: gstConfig.legalName || form.storeName,
+          stateName: form.storeState,
+          stateCode,
+          isCompositionScheme: gstConfig.isCompositionScheme,
+          defaultTaxInclusive: gstConfig.defaultTaxInclusive,
+          supportedRates: nextTaxRates,
+          roundingMode: gstConfig.roundingMode,
+        });
+
+        usePosStore.setState((s) => ({ settings: { ...s.settings, ...updatedSettings } }));
+        toast.success("Store & GST settings saved to PostgreSQL");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to save settings");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     updateSettings({
       ...form,
-      taxRates: parsedRates.length > 0 ? parsedRates : settings.taxRates,
-      productUnits: parsedUnits.length > 0 ? parsedUnits : settings.productUnits,
+      storeStateCode: stateCode,
+      taxRates: nextTaxRates,
+      productUnits: nextUnits,
     });
     toast.success("Store settings saved");
   };
@@ -121,7 +213,7 @@ export default function SettingsPage() {
           description="Configure store profile, GSTIN, invoice numbering, tax rates, units, barcode/printer adapters, and backups."
           breadcrumbs={[{ label: "Settings" }]}
           actions={
-            <Button onClick={handleSave}>
+            <Button onClick={(e) => void handleSave(e)} isLoading={saving} disabled={saving}>
               <Save className="h-4 w-4" />
               Save All Settings
             </Button>
@@ -140,12 +232,12 @@ export default function SettingsPage() {
           ]}
         />
 
-        <form onSubmit={handleSave} className="space-y-5">
+        <form onSubmit={(e) => void handleSave(e)} className="space-y-5">
           {tab === "store" && (
             <Card>
               <CardHeader>
                 <CardTitle>Store Identity &amp; Tax Registration</CardTitle>
-                <CardDescription>Printed on GST invoices and barcode labels</CardDescription>
+                <CardDescription>Printed on GST invoices and barcode labels (historical invoices preserve their issuance snapshot)</CardDescription>
               </CardHeader>
               <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
@@ -167,21 +259,41 @@ export default function SettingsPage() {
                   <Input
                     value={form.gstin}
                     maxLength={15}
-                    onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })}
+                    onChange={(e) => {
+                      const val = e.target.value.toUpperCase();
+                      setForm({
+                        ...form,
+                        gstin: val,
+                        storeStateCode: /^\d{2}/.test(val) ? val.slice(0, 2) : form.storeStateCode,
+                      });
+                    }}
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <Label requiredMark>Store State (Intra/Inter-State GST)</Label>
-                  <Select
-                    value={form.storeState}
-                    onChange={(e) => setForm({ ...form, storeState: e.target.value })}
-                  >
-                    {INDIAN_STATES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
-                    ))}
-                  </Select>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label requiredMark>Store State</Label>
+                    <Select
+                      value={form.storeState}
+                      onChange={(e) => setForm({ ...form, storeState: e.target.value })}
+                    >
+                      {INDIAN_STATES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label requiredMark>State Code</Label>
+                    <Input
+                      value={form.storeStateCode || form.gstin.slice(0, 2)}
+                      maxLength={2}
+                      onChange={(e) =>
+                        setForm({ ...form, storeStateCode: e.target.value.replace(/\D/g, "").slice(0, 2) })
+                      }
+                      placeholder="29"
+                    />
+                  </div>
                 </div>
                 <div className="space-y-1.5">
                   <Label>Phone</Label>
@@ -202,6 +314,14 @@ export default function SettingsPage() {
                   <Textarea
                     value={form.storeAddress}
                     onChange={(e) => setForm({ ...form, storeAddress: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>Invoice Footer Note</Label>
+                  <Input
+                    value={form.invoiceFooter || ""}
+                    onChange={(e) => setForm({ ...form, invoiceFooter: e.target.value })}
+                    placeholder="Thank you for shopping with us! Goods once sold will be exchanged within 7 days with original bill."
                   />
                 </div>
               </CardContent>
@@ -259,6 +379,42 @@ export default function SettingsPage() {
                     <option value="FIFO">FIFO (First-In First-Out)</option>
                   </Select>
                 </div>
+
+                {DATA_MODE === "api" && (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label>Legal Registered Name</Label>
+                      <Input
+                        value={gstConfig.legalName}
+                        onChange={(e) => setGstConfig({ ...gstConfig, legalName: e.target.value })}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label>GST Rounding Mode</Label>
+                      <Select
+                        value={gstConfig.roundingMode}
+                        onChange={(e) =>
+                          setGstConfig({
+                            ...gstConfig,
+                            roundingMode: e.target.value as "NEAREST_RUPEE" | "EXACT_PAISE",
+                          })
+                        }
+                      >
+                        <option value="NEAREST_RUPEE">Nearest Rupee</option>
+                        <option value="EXACT_PAISE">Exact Paise</option>
+                      </Select>
+                    </div>
+                    <div className="flex items-center justify-between rounded-md border border-border px-3 py-2 text-xs">
+                      <span>Tax-Inclusive Retail Pricing</span>
+                      <Switch
+                        checked={gstConfig.defaultTaxInclusive}
+                        onCheckedChange={(v) =>
+                          setGstConfig({ ...gstConfig, defaultTaxInclusive: v })
+                        }
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label>Product Units (comma-separated)</Label>
@@ -436,11 +592,15 @@ export default function SettingsPage() {
                     <Label>Cashier Bill Discount Limit (%)</Label>
                     <Input
                       type="number"
-                      value={MAX_BILL_DISCOUNT_PERCENT}
-                      disabled
+                      min={0}
+                      max={100}
+                      value={form.cashierMaxDiscountPercent}
+                      onChange={(e) =>
+                        setForm({ ...form, cashierMaxDiscountPercent: Number(e.target.value) })
+                      }
                     />
                     <p className="text-[11px] text-muted-foreground">
-                      POS rejects percentage bill discounts above this fixed limit.
+                      POS rejects percentage bill discounts above this limit unless user holds restricted discount permission.
                     </p>
                   </div>
                   <div className="flex items-end">
@@ -460,7 +620,9 @@ export default function SettingsPage() {
               <CardHeader>
                 <CardTitle>Data Backup &amp; Restoration</CardTitle>
                 <CardDescription>
-                  Frontend client state snapshot backup/restore. Production PostgreSQL automated backups integrate via backend REST endpoints.
+                  {DATA_MODE === "api"
+                    ? "Production PostgreSQL persistence is active. Automated DB backups are managed outside the browser."
+                    : "Frontend client state snapshot backup/restore for offline mode."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4 text-xs">
@@ -473,28 +635,32 @@ export default function SettingsPage() {
                 <div className="flex flex-wrap gap-3">
                   <Button type="button" onClick={handleDownloadBackup}>
                     <Download className="h-4 w-4" />
-                    Export Backup Snapshot (.json)
+                    Export Client Snapshot (.json)
                   </Button>
 
-                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-input bg-card px-4 py-2 font-medium hover:bg-accent">
-                    <Upload className="h-4 w-4" />
-                    <span>Restore Backup Snapshot</span>
-                    <input
-                      type="file"
-                      accept=".json"
-                      className="hidden"
-                      onChange={handleRestoreFile}
-                    />
-                  </label>
+                  {DATA_MODE !== "api" && (
+                    <>
+                      <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-input bg-card px-4 py-2 font-medium hover:bg-accent">
+                        <Upload className="h-4 w-4" />
+                        <span>Restore Backup Snapshot</span>
+                        <input
+                          type="file"
+                          accept=".json"
+                          className="hidden"
+                          onChange={handleRestoreFile}
+                        />
+                      </label>
 
-                  <Button
-                    type="button"
-                    variant="danger"
-                    onClick={() => setResetConfirmOpen(true)}
-                  >
-                    <RefreshCcw className="h-4 w-4" />
-                    Reset Demo Dataset
-                  </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        onClick={() => setResetConfirmOpen(true)}
+                      >
+                        <RefreshCcw className="h-4 w-4" />
+                        Reset Demo Dataset
+                      </Button>
+                    </>
+                  )}
                 </div>
               </CardContent>
             </Card>

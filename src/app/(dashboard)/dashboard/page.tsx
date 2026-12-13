@@ -14,6 +14,7 @@ import {
   TrendingUp,
   Wallet,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   Area,
   AreaChart,
@@ -33,6 +34,9 @@ import { usePosStore } from "@/store/usePosStore";
 import { getSellableItems } from "@/utils/barcode";
 import { formatCurrency, formatDateTime, round2 } from "@/utils/format";
 import { PAYMENT_METHOD_LABELS } from "@/constants";
+import { PaymentMethod } from "@/types";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry, DashboardSummaryResponse } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { StatCard } from "@/components/shared/StatCard";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -61,7 +65,60 @@ export default function DashboardPage() {
   const [range, setRange] = React.useState<"TODAY" | "7D" | "30D" | "ALL">("7D");
   const cur = settings.currencySymbol;
 
-  const sellables = React.useMemo(() => getSellableItems(products), [products]);
+  const [apiSummary, setApiSummary] = React.useState<DashboardSummaryResponse | null>(null);
+  const [apiTrend, setApiTrend] = React.useState<Array<{ date: string; sales: number; invoices: number }>>([]);
+  const [apiPayments, setApiPayments] = React.useState<Array<{ name: string; value: number }>>([]);
+  const [apiRecent, setApiRecent] = React.useState<
+    Array<{
+      id: string;
+      invoiceNumber: string;
+      customerName: string;
+      cashierName: string;
+      paymentMethod: PaymentMethod;
+      status: string;
+      itemCount: number;
+      grandTotal: number;
+      createdAt: string;
+    }>
+  >([]);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
+
+  const loadApiDashboard = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const days = range === "30D" ? 14 : 7;
+      const [summary, trend, payRows, recent] = await Promise.all([
+        apiRegistry.dashboard.summary(range),
+        apiRegistry.dashboard.salesTrend(days),
+        apiRegistry.dashboard.paymentSummary(range),
+        apiRegistry.dashboard.recentSales(6),
+      ]);
+      setApiSummary(summary);
+      setApiTrend(trend.map((t) => ({ date: t.date, sales: t.sales, invoices: t.invoices })));
+      setApiPayments(
+        payRows.map((p) => ({
+          name: PAYMENT_METHOD_LABELS[p.method as PaymentMethod] || p.method,
+          value: p.amount,
+        }))
+      );
+      setApiRecent(recent);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load dashboard metrics");
+    } finally {
+      setLoading(false);
+    }
+  }, [range]);
+
+  React.useEffect(() => {
+    void loadApiDashboard();
+  }, [loadApiDashboard]);
+
+  // Mock mode computations
+  const sellables = React.useMemo(
+    () => (DATA_MODE === "api" ? [] : getSellableItems(products)),
+    [products]
+  );
 
   const now = React.useMemo(() => new Date(), []);
 
@@ -78,39 +135,48 @@ export default function DashboardPage() {
     [range, now]
   );
 
-  // Derived Today metrics (always required by SRS Section 4)
   const todayInvoices = React.useMemo(
-    () => invoices.filter((i) => i.status !== "CANCELLED" && isSameDay(parseISO(i.createdAt), now)),
+    () =>
+      DATA_MODE === "api"
+        ? []
+        : invoices.filter((i) => i.status !== "CANCELLED" && isSameDay(parseISO(i.createdAt), now)),
     [invoices, now]
   );
-  const todaysSales = round2(todayInvoices.reduce((s, i) => s + i.grandTotal, 0));
+  const mockTodaysSales = round2(todayInvoices.reduce((s, i) => s + i.grandTotal, 0));
 
-  const todaysExpenses = React.useMemo(
+  const mockTodaysExpenses = React.useMemo(
     () =>
-      round2(
-        expenses
-          .filter((e) => isSameDay(parseISO(e.date), now))
-          .reduce((s, e) => s + e.amount, 0)
-      ),
+      DATA_MODE === "api"
+        ? 0
+        : round2(
+            expenses
+              .filter((e) => isSameDay(parseISO(e.date), now))
+              .reduce((s, e) => s + e.amount, 0)
+          ),
     [expenses, now]
   );
 
-  // Range-filtered analytics
   const filteredInvoices = React.useMemo(
-    () => invoices.filter((i) => i.status !== "CANCELLED" && isInRange(i.createdAt)),
+    () =>
+      DATA_MODE === "api"
+        ? []
+        : invoices.filter((i) => i.status !== "CANCELLED" && isInRange(i.createdAt)),
     [invoices, isInRange]
   );
   const filteredPurchases = React.useMemo(
-    () => purchases.filter((p) => p.status === "RECEIVED" && isInRange(p.createdAt)),
+    () =>
+      DATA_MODE === "api"
+        ? []
+        : purchases.filter((p) => p.status === "RECEIVED" && isInRange(p.createdAt)),
     [purchases, isInRange]
   );
   const filteredReturns = React.useMemo(
-    () => returns.filter((r) => isInRange(r.createdAt)),
+    () => (DATA_MODE === "api" ? [] : returns.filter((r) => isInRange(r.createdAt))),
     [returns, isInRange]
   );
 
-  const totalProductsCount = products.filter((p) => p.status === "ACTIVE").length;
-  const totalStockQty = sellables
+  const mockProductsCount = products.filter((p) => p.status === "ACTIVE").length;
+  const mockStockQty = sellables
     .filter((s) => s.status === "ACTIVE")
     .reduce((sum, s) => sum + s.currentStock, 0);
   const lowStockList = sellables.filter(
@@ -119,10 +185,10 @@ export default function DashboardPage() {
   const outOfStockList = sellables.filter((s) => s.status === "ACTIVE" && s.currentStock === 0);
 
   const totalPurchasesVal = round2(filteredPurchases.reduce((s, p) => s + p.grandTotal, 0));
-  const totalReturnsVal = round2(filteredReturns.reduce((s, r) => s + r.totalRefundAmount, 0));
+  const mockReturnsVal = round2(filteredReturns.reduce((s, r) => s + r.totalRefundAmount, 0));
 
-  // Sales trend chart data (last 7 days or 30 days)
-  const salesTrendData = React.useMemo(() => {
+  const mockTrendData = React.useMemo(() => {
+    if (DATA_MODE === "api") return [];
     const daysCount = range === "30D" ? 14 : 7;
     const buckets: { date: string; sales: number; invoices: number }[] = [];
     for (let i = daysCount - 1; i >= 0; i--) {
@@ -139,8 +205,8 @@ export default function DashboardPage() {
     return buckets;
   }, [invoices, now, range]);
 
-  // Payment-wise summary
-  const paymentBreakdown = React.useMemo(() => {
+  const mockPaymentBreakdown = React.useMemo(() => {
+    if (DATA_MODE === "api") return [];
     const map: Record<string, number> = {};
     for (const inv of filteredInvoices) {
       const label = PAYMENT_METHOD_LABELS[inv.paymentMethod];
@@ -149,8 +215,8 @@ export default function DashboardPage() {
     return Object.entries(map).map(([name, value]) => ({ name, value }));
   }, [filteredInvoices]);
 
-  // Top-selling products derived from completed invoice items
-  const topSellingProducts = React.useMemo(() => {
+  const mockTopSellingProducts = React.useMemo(() => {
+    if (DATA_MODE === "api") return [];
     const map: Record<string, { name: string; qty: number; revenue: number }> = {};
     for (const inv of filteredInvoices) {
       for (const item of inv.items) {
@@ -172,13 +238,64 @@ export default function DashboardPage() {
       .slice(0, 5);
   }, [filteredInvoices]);
 
-  const recentInvoices = invoices.slice(0, 6);
+  const isApi = DATA_MODE === "api";
+  const todaysSales = isApi ? (apiSummary?.todaysSales ?? 0) : mockTodaysSales;
+  const todaysInvoiceCount = isApi ? (apiSummary?.todaysInvoices ?? 0) : todayInvoices.length;
+  const todaysExpenses = isApi ? (apiSummary?.todaysExpenses ?? 0) : mockTodaysExpenses;
+  const totalReturnsVal = isApi ? (apiSummary?.totalReturns ?? 0) : mockReturnsVal;
+  const returnCount = isApi ? (apiSummary?.returnCount ?? 0) : filteredReturns.length;
+
+  const inventoryAvailable = isApi ? Boolean(apiSummary?.inventorySummary?.available) : true;
+  const totalProductsDisplay = isApi
+    ? inventoryAvailable
+      ? String(apiSummary?.inventorySummary?.totalProducts ?? 0)
+      : "Pending Member 1"
+    : totalProductsCountString(mockProductsCount);
+  const totalStockDisplay = isApi
+    ? inventoryAvailable
+      ? (apiSummary?.inventorySummary?.totalStockQty ?? 0).toLocaleString("en-IN")
+      : "Pending Member 1"
+    : mockStockQty.toLocaleString("en-IN");
+  const lowStockDisplay = isApi
+    ? inventoryAvailable
+      ? String(apiSummary?.inventorySummary?.lowStockCount ?? 0)
+      : "Pending"
+    : String(lowStockList.length);
+  const outOfStockDisplay = isApi
+    ? inventoryAvailable
+      ? String(apiSummary?.inventorySummary?.outOfStockCount ?? 0)
+      : "Pending"
+    : String(outOfStockList.length);
+
+  const salesTrendData = isApi ? apiTrend : mockTrendData;
+  const paymentBreakdown = isApi ? apiPayments : mockPaymentBreakdown;
+  const topSellingProducts = isApi
+    ? (apiSummary?.topSellingProducts ?? []).map((p) => ({
+        name: p.name.length > 22 ? `${p.name.slice(0, 20)}..` : p.name,
+        qty: p.qty,
+        revenue: p.revenue,
+      }))
+    : mockTopSellingProducts;
+
+  const recentRows = isApi
+    ? apiRecent
+    : invoices.slice(0, 6).map((inv) => ({
+        id: inv.id,
+        invoiceNumber: inv.invoiceNumber,
+        customerName: inv.customerName,
+        cashierName: inv.cashierName,
+        paymentMethod: inv.paymentMethod,
+        status: inv.status,
+        itemCount: inv.items.length,
+        grandTotal: inv.grandTotal,
+        createdAt: inv.createdAt,
+      }));
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Store Operations Dashboard"
-        description="Real-time retail KPIs derived directly from store billing, inventory, purchases, and expenses."
+        description="Real-time retail KPIs derived directly from store billing, returns, payments, and expenses."
         breadcrumbs={[{ label: "Dashboard" }]}
         actions={
           <>
@@ -199,19 +316,25 @@ export default function DashboardPage() {
         }
       />
 
+      {isApi && apiSummary && !inventoryAvailable && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <strong>Member 1 Integration Pending:</strong> Inventory counts, low-stock alerts, out-of-stock alerts, and purchases require Member 1&apos;s Product &amp; Inventory service (`InventoryPort`). Sales, GST, Returns, Payments, and Expense analytics are live from PostgreSQL.
+        </div>
+      )}
+
       {/* Row 1: Today & Inventory Core KPIs */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           title="Today's Total Sales"
-          value={formatCurrency(todaysSales, cur)}
-          subtitle={`${todayInvoices.length} completed invoice(s) today`}
+          value={loading && isApi && !apiSummary ? "..." : formatCurrency(todaysSales, cur)}
+          subtitle={`${todaysInvoiceCount} completed invoice(s) today`}
           icon={<IndianRupee className="h-5 w-5" />}
           tone="blue"
           href="/pos/history"
         />
         <StatCard
           title="Today's Total Invoices"
-          value={todayInvoices.length}
+          value={todaysInvoiceCount}
           subtitle="Sequential GST bills generated"
           icon={<ReceiptText className="h-5 w-5" />}
           tone="emerald"
@@ -219,52 +342,71 @@ export default function DashboardPage() {
         />
         <StatCard
           title="Total Active Products"
-          value={totalProductsCount}
-          subtitle={`${sellables.length} total sellable SKUs`}
+          value={totalProductsDisplay}
+          subtitle={
+            isApi && !inventoryAvailable
+              ? "Awaiting Member 1 Product module"
+              : `${sellables.length} total sellable SKUs`
+          }
           icon={<Package className="h-5 w-5" />}
           tone="slate"
           href="/products"
         />
         <StatCard
           title="Total Stock Quantity"
-          value={totalStockQty.toLocaleString("en-IN")}
-          subtitle="Units across sellable inventory"
+          value={totalStockDisplay}
+          subtitle={
+            isApi && !inventoryAvailable
+              ? "Awaiting Member 1 Inventory module"
+              : "Units across sellable inventory"
+          }
           icon={<Boxes className="h-5 w-5" />}
           tone="blue"
           href="/inventory"
         />
       </div>
 
-      {/* Row 2: Alerts, Purchases, Returns, Expenses */}
+      {/* Row 2: Alerts, Net Sales / Purchases, Returns, Expenses */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <StatCard
           title="Low Stock Products"
-          value={lowStockList.length}
-          subtitle="At or below min threshold"
+          value={lowStockDisplay}
+          subtitle={isApi && !inventoryAvailable ? "Awaiting InventoryPort" : "At or below min threshold"}
           icon={<AlertTriangle className="h-5 w-5" />}
           tone="amber"
           href="/inventory/low-stock"
         />
         <StatCard
           title="Out of Stock Products"
-          value={outOfStockList.length}
-          subtitle="Requires immediate purchase"
+          value={outOfStockDisplay}
+          subtitle={isApi && !inventoryAvailable ? "Awaiting InventoryPort" : "Requires immediate purchase"}
           icon={<PackageX className="h-5 w-5" />}
           tone="rose"
           href="/inventory/out-of-stock"
         />
-        <StatCard
-          title="Total Purchases"
-          value={formatCurrency(totalPurchasesVal, cur)}
-          subtitle={`${filteredPurchases.length} receipt(s) in range`}
-          icon={<ShoppingBag className="h-5 w-5" />}
-          tone="blue"
-          href="/purchases"
-        />
+        {isApi ? (
+          <StatCard
+            title="Net Sales (Range)"
+            value={formatCurrency(apiSummary?.netSales ?? 0, cur)}
+            subtitle={`${apiSummary?.totalInvoicesInRange ?? 0} invoice(s) in range`}
+            icon={<ShoppingBag className="h-5 w-5" />}
+            tone="blue"
+            href="/reports/sales"
+          />
+        ) : (
+          <StatCard
+            title="Total Purchases"
+            value={formatCurrency(totalPurchasesVal, cur)}
+            subtitle={`${filteredPurchases.length} receipt(s) in range`}
+            icon={<ShoppingBag className="h-5 w-5" />}
+            tone="blue"
+            href="/purchases"
+          />
+        )}
         <StatCard
           title="Sales Returns"
           value={formatCurrency(totalReturnsVal, cur)}
-          subtitle={`${filteredReturns.length} return(s) in range`}
+          subtitle={`${returnCount} return(s) in range`}
           icon={<RotateCcw className="h-5 w-5" />}
           tone="amber"
           href="/returns"
@@ -272,7 +414,7 @@ export default function DashboardPage() {
         <StatCard
           title="Today's Expenses"
           value={formatCurrency(todaysExpenses, cur)}
-          subtitle="Recorded store outgoings"
+          subtitle="Approved & posted outgoings"
           icon={<Wallet className="h-5 w-5" />}
           tone="slate"
           href="/expenses"
@@ -410,44 +552,60 @@ export default function DashboardPage() {
             </Link>
           </CardHeader>
           <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Product / SKU</TableHead>
-                  <TableHead>Available</TableHead>
-                  <TableHead>Min</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {[...outOfStockList, ...lowStockList].slice(0, 5).map((item) => (
-                  <TableRow key={item.key}>
-                    <TableCell>
-                      <p className="font-semibold">{item.name}</p>
-                      <p className="text-sm text-muted-foreground">{item.sku}</p>
-                    </TableCell>
-                    <TableCell className="tabular-nums font-semibold">
-                      {item.currentStock} {item.unit}
-                    </TableCell>
-                    <TableCell className="tabular-nums text-muted-foreground">
-                      {item.minStock}
-                    </TableCell>
-                    <TableCell>
-                      <Badge variant={item.currentStock === 0 ? "danger" : "warning"}>
-                        {item.currentStock === 0 ? "Out of Stock" : "Low Stock"}
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {outOfStockList.length + lowStockList.length === 0 && (
+            {isApi && !inventoryAvailable ? (
+              <div className="py-10 text-center text-sm text-muted-foreground">
+                Stock alerts require Member 1&apos;s Inventory module (`InventoryPort`).
+              </div>
+            ) : (
+              <Table>
+                <TableHeader>
                   <TableRow>
-                    <TableCell colSpan={4} className="text-center text-sm text-muted-foreground py-8">
-                      All active items are sufficiently stocked.
-                    </TableCell>
+                    <TableHead>Product / SKU</TableHead>
+                    <TableHead>Available</TableHead>
+                    <TableHead>Min</TableHead>
+                    <TableHead>Status</TableHead>
                   </TableRow>
-                )}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {(isApi
+                    ? (apiSummary?.inventorySummary?.lowStockItems ?? []).slice(0, 5).map((item) => ({
+                        key: item.sellableKey,
+                        name: item.name,
+                        sku: item.sku,
+                        currentStock: item.availableStock,
+                        minStock: item.minStock,
+                        unit: item.unit,
+                      }))
+                    : [...outOfStockList, ...lowStockList].slice(0, 5)
+                  ).map((item) => (
+                    <TableRow key={item.key}>
+                      <TableCell>
+                        <p className="font-semibold">{item.name}</p>
+                        <p className="text-sm text-muted-foreground">{item.sku}</p>
+                      </TableCell>
+                      <TableCell className="tabular-nums font-semibold">
+                        {item.currentStock} {item.unit}
+                      </TableCell>
+                      <TableCell className="tabular-nums text-muted-foreground">
+                        {item.minStock}
+                      </TableCell>
+                      <TableCell>
+                        <Badge variant={item.currentStock === 0 ? "danger" : "warning"}>
+                          {item.currentStock === 0 ? "Out of Stock" : "Low Stock"}
+                        </Badge>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {((isApi ? (apiSummary?.inventorySummary?.lowStockItems ?? []).length : outOfStockList.length + lowStockList.length) === 0) && (
+                    <TableRow>
+                      <TableCell colSpan={4} className="text-center text-sm text-muted-foreground py-8">
+                        All active items are sufficiently stocked.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -479,7 +637,7 @@ export default function DashboardPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {recentInvoices.map((inv) => (
+              {recentRows.map((inv) => (
                 <TableRow key={inv.id}>
                   <TableCell className="font-mono font-semibold">
                     <Link
@@ -493,9 +651,9 @@ export default function DashboardPage() {
                     {formatDateTime(inv.createdAt)}
                   </TableCell>
                   <TableCell>{inv.customerName}</TableCell>
-                  <TableCell>{inv.items.length} item(s)</TableCell>
+                  <TableCell>{inv.itemCount} item(s)</TableCell>
                   <TableCell>
-                    <Badge variant="secondary">{PAYMENT_METHOD_LABELS[inv.paymentMethod]}</Badge>
+                    <Badge variant="secondary">{PAYMENT_METHOD_LABELS[inv.paymentMethod] || inv.paymentMethod}</Badge>
                   </TableCell>
                   <TableCell>
                     <Badge
@@ -515,10 +673,21 @@ export default function DashboardPage() {
                   </TableCell>
                 </TableRow>
               ))}
+              {recentRows.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={7} className="py-8 text-center text-sm text-muted-foreground">
+                    No sales transactions recorded yet.
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </CardContent>
       </Card>
     </div>
   );
+}
+
+function totalProductsCountString(count: number): string {
+  return String(count);
 }

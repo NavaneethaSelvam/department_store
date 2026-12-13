@@ -6,8 +6,11 @@ import { toast } from "sonner";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { usePosStore } from "@/store/usePosStore";
 import { PAYMENT_METHOD_LABELS } from "@/constants";
+import { PaymentMethod } from "@/types";
 import { formatCurrency, round2 } from "@/utils/format";
 import { exportTableToPdf, exportToExcel } from "@/utils/export";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { StatCard } from "@/components/shared/StatCard";
@@ -36,8 +39,47 @@ export default function FinancialReportsPage() {
 
   const [fromDate, setFromDate] = React.useState("");
   const [toDate, setToDate] = React.useState("");
+  const [apiFinancial, setApiFinancial] = React.useState<Record<string, unknown> | null>(null);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
 
-  const metrics = React.useMemo(() => {
+  const loadApiFinancial = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const data = await apiRegistry.reports.financial({
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+      });
+      setApiFinancial(data);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load financial report");
+    } finally {
+      setLoading(false);
+    }
+  }, [fromDate, toDate]);
+
+  React.useEffect(() => {
+    void loadApiFinancial();
+  }, [loadApiFinancial]);
+
+  const mockMetrics = React.useMemo(() => {
+    if (DATA_MODE === "api") {
+      return {
+        grossSales: 0,
+        totalReturns: 0,
+        netSales: 0,
+        totalDiscounts: 0,
+        totalPurchases: 0,
+        totalExpenses: 0,
+        cogs: 0,
+        grossProfitEstimate: 0,
+        netOperatingProfit: 0,
+        outstandingSupplierPayables: 0,
+        customerCreditReceivables: 0,
+        paymentRows: [] as Array<{ method: string; amount: number }>,
+      };
+    }
+
     const validSales = invoices.filter((i) => {
       if (i.status === "CANCELLED") return false;
       const d = i.createdAt.slice(0, 10);
@@ -73,7 +115,6 @@ export default function FinancialReportsPage() {
     const totalPurchases = round2(validPurchases.reduce((s, p) => s + p.grandTotal, 0));
     const totalExpenses = round2(validExpenses.reduce((s, e) => s + e.amount, 0));
 
-    // Cost of goods sold using configured valuation method, accounting for returns
     let cogs = 0;
     for (const inv of validSales) {
       for (const item of inv.items) {
@@ -124,17 +165,51 @@ export default function FinancialReportsPage() {
     };
   }, [invoices, purchases, returns, expenses, suppliers, customers, products, settings.costValuationMethod, fromDate, toDate]);
 
+  const metrics =
+    DATA_MODE === "api" && apiFinancial
+      ? {
+          grossSales: Number(apiFinancial.grossSales ?? 0),
+          totalReturns: Number(apiFinancial.totalReturns ?? 0),
+          netSales: Number(apiFinancial.netSales ?? 0),
+          totalDiscounts: Number(apiFinancial.totalDiscounts ?? 0),
+          totalPurchases: null as number | null,
+          totalExpenses: Number(apiFinancial.totalExpenses ?? 0),
+          cogs: Number(apiFinancial.cogs ?? 0),
+          grossProfitEstimate: Number(apiFinancial.grossProfitEstimate ?? 0),
+          netOperatingProfit: Number(apiFinancial.netOperatingProfit ?? 0),
+          outstandingSupplierPayables: null as number | null,
+          customerCreditReceivables: Number(apiFinancial.customerCreditOutstanding ?? 0),
+          paymentRows: Array.isArray(apiFinancial.paymentRows)
+            ? (apiFinancial.paymentRows as Array<Record<string, unknown>>).map((p) => ({
+                method:
+                  PAYMENT_METHOD_LABELS[String(p.method) as PaymentMethod] ||
+                  String(p.method ?? ""),
+                amount: Number(p.totalCollected ?? 0),
+              }))
+            : [],
+          purchaseIntegrationPending: Boolean(apiFinancial.purchaseIntegrationPending),
+        }
+      : { ...mockMetrics, purchaseIntegrationPending: false };
+
   const overviewRows = [
     { metric: "Gross Sales Revenue", amount: metrics.grossSales },
     { metric: "Less: Sales Returns & Refunds", amount: -metrics.totalReturns },
     { metric: "Net Sales Revenue", amount: metrics.netSales },
     { metric: "Total Discounts Granted", amount: metrics.totalDiscounts },
-    { metric: "Total Stock Purchases", amount: metrics.totalPurchases },
+    {
+      metric: "Total Stock Purchases",
+      amount: metrics.totalPurchases,
+      pendingText: "Pending Member 1 Purchases",
+    },
     { metric: `Estimated COGS (${settings.costValuationMethod})`, amount: metrics.cogs },
     { metric: "Gross Profit Estimate (Excl. GST)", amount: metrics.grossProfitEstimate },
-    { metric: "Total Store Expenses", amount: metrics.totalExpenses },
+    { metric: "Total Approved/Posted Expenses", amount: metrics.totalExpenses },
     { metric: "Estimated Net Operating Profit", amount: metrics.netOperatingProfit },
-    { metric: "Outstanding Supplier Payables", amount: metrics.outstandingSupplierPayables },
+    {
+      metric: "Outstanding Supplier Payables",
+      amount: metrics.outstandingSupplierPayables,
+      pendingText: "Pending Member 1 Suppliers",
+    },
     { metric: "Outstanding Customer Credit", amount: metrics.customerCreditReceivables },
   ];
 
@@ -164,7 +239,10 @@ export default function FinancialReportsPage() {
                 size="sm"
                 onClick={() => {
                   exportToExcel(
-                    overviewRows.map((r) => ({ Metric: r.metric, Amount: r.amount })),
+                    overviewRows.map((r) => ({
+                      Metric: r.metric,
+                      Amount: r.amount ?? r.pendingText ?? "N/A",
+                    })),
                     "financial-summary",
                     "Financial"
                   );
@@ -182,7 +260,10 @@ export default function FinancialReportsPage() {
                     "Financial & Profit Summary",
                     `Cost Method: ${settings.costValuationMethod}`,
                     ["Metric", "Amount"],
-                    overviewRows.map((r) => [r.metric, formatCurrency(r.amount, "Rs.")]),
+                    overviewRows.map((r) => [
+                      r.metric,
+                      r.amount !== null ? formatCurrency(r.amount, "Rs.") : (r.pendingText ?? "Pending"),
+                    ]),
                     "financial-summary-report",
                     settings
                   );
@@ -200,10 +281,16 @@ export default function FinancialReportsPage() {
           }
         />
 
+        {DATA_MODE === "api" && metrics.purchaseIntegrationPending && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+            <strong>Member 1 Dependency Note:</strong> Stock purchases and supplier payables are pending Member 1&apos;s Purchases &amp; Suppliers modules. Sales, COGS snapshots, returns, expenses, and customer credit receivables reflect live PostgreSQL records.
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <StatCard
             title="Net Sales (After Returns)"
-            value={formatCurrency(metrics.netSales, cur)}
+            value={loading && !apiFinancial && DATA_MODE === "api" ? "..." : formatCurrency(metrics.netSales, cur)}
             subtitle={`Discounts: ${formatCurrency(metrics.totalDiscounts, cur)}`}
             icon={<IndianRupee className="h-5 w-5" />}
             tone="blue"
@@ -223,9 +310,13 @@ export default function FinancialReportsPage() {
             tone="rose"
           />
           <StatCard
-            title="Payables / Receivables"
-            value={formatCurrency(metrics.outstandingSupplierPayables, cur)}
-            subtitle={`Customer Credit Due: ${formatCurrency(metrics.customerCreditReceivables, cur)}`}
+            title="Customer Credit Due"
+            value={formatCurrency(metrics.customerCreditReceivables, cur)}
+            subtitle={
+              metrics.outstandingSupplierPayables !== null
+                ? `Supplier Payables: ${formatCurrency(metrics.outstandingSupplierPayables, cur)}`
+                : "Supplier Payables: Pending Member 1"
+            }
             icon={<IndianRupee className="h-5 w-5" />}
             tone="amber"
           />
@@ -235,7 +326,7 @@ export default function FinancialReportsPage() {
           <Card>
             <CardHeader>
               <CardTitle>Financial Statement Summary</CardTitle>
-              <CardDescription>Derived from live billing, purchases, returns &amp; expenses</CardDescription>
+              <CardDescription>Derived from live billing, returns, expenses, and customer balances</CardDescription>
             </CardHeader>
             <CardContent className="p-0">
               <Table>
@@ -250,7 +341,9 @@ export default function FinancialReportsPage() {
                     <TableRow key={row.metric}>
                       <TableCell className="text-xs font-medium">{row.metric}</TableCell>
                       <TableCell className="text-right font-bold tabular-nums text-xs">
-                        {formatCurrency(row.amount, cur)}
+                        {row.amount !== null
+                          ? formatCurrency(row.amount, cur)
+                          : row.pendingText}
                       </TableCell>
                     </TableRow>
                   ))}

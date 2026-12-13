@@ -4,15 +4,17 @@ import * as React from "react";
 import { ColumnDef } from "@tanstack/react-table";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Download, Edit, Plus, Trash2, Wallet } from "lucide-react";
+import { Check, Download, Edit, FileSpreadsheet, Plus, Trash2, Wallet, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { usePosStore } from "@/store/usePosStore";
-import { Expense, ExpenseCategory } from "@/types";
+import { Expense, ExpenseCategory, ExpenseStatus } from "@/types";
 import { EXPENSE_CATEGORIES, PAYMENT_METHOD_LABELS } from "@/constants";
 import { expenseSchema } from "@/schemas";
 import { formatCurrency, formatDate, round2 } from "@/utils/format";
 import { exportToExcel } from "@/utils/export";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { DataTable } from "@/components/shared/DataTable";
@@ -28,14 +30,21 @@ import { Textarea } from "@/components/ui/textarea";
 type ExpenseForm = z.infer<typeof expenseSchema>;
 
 export default function ExpensesPage() {
-  const expenses = usePosStore((s) => s.expenses);
+  const mockExpenses = usePosStore((s) => s.expenses);
   const settings = usePosStore((s) => s.settings);
   const hasPermission = usePosStore((s) => s.hasPermission);
   const saveExpense = usePosStore((s) => s.saveExpense);
   const deleteExpense = usePosStore((s) => s.deleteExpense);
 
   const cur = settings.currencySymbol;
-  const [catFilter, setCatFilter] = React.useState<"ALL" | ExpenseCategory>("ALL");
+  const [apiExpenses, setApiExpenses] = React.useState<Expense[]>([]);
+  const [apiTotalAmount, setApiTotalAmount] = React.useState<number>(0);
+  const [categories, setCategories] = React.useState<string[]>([...EXPENSE_CATEGORIES]);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
+  const [submitting, setSubmitting] = React.useState(false);
+
+  const [catFilter, setCatFilter] = React.useState<"ALL" | ExpenseCategory | string>("ALL");
+  const [statusFilter, setStatusFilter] = React.useState<"ALL" | ExpenseStatus>("ALL");
   const [fromDate, setFromDate] = React.useState("");
   const [toDate, setToDate] = React.useState("");
   const [modalOpen, setModalOpen] = React.useState(false);
@@ -59,21 +68,55 @@ export default function ExpensesPage() {
     },
   });
 
+  const loadExpenses = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const [cats, list] = await Promise.all([
+        apiRegistry.expenses.categories(),
+        apiRegistry.expenses.list({
+          category: catFilter === "ALL" ? undefined : catFilter,
+          status: statusFilter === "ALL" ? undefined : statusFilter,
+          fromDate: fromDate || undefined,
+          toDate: toDate || undefined,
+          limit: 100,
+        }),
+      ]);
+      if (cats.length > 0) {
+        setCategories(cats.filter((c) => c.isActive).map((c) => c.name));
+      }
+      setApiExpenses(list.items);
+      setApiTotalAmount(list.totalAmount);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load expenses");
+    } finally {
+      setLoading(false);
+    }
+  }, [catFilter, fromDate, statusFilter, toDate]);
+
+  React.useEffect(() => {
+    void loadExpenses();
+  }, [loadExpenses]);
+
+  const expenses = DATA_MODE === "api" ? apiExpenses : mockExpenses;
+
   const filtered = React.useMemo(() => {
-    return expenses.filter((e) => {
+    if (DATA_MODE === "api") return apiExpenses;
+    return mockExpenses.filter((e) => {
       if (catFilter !== "ALL" && e.category !== catFilter) return false;
       if (fromDate && e.date < fromDate) return false;
       if (toDate && e.date > toDate) return false;
       return true;
     });
-  }, [expenses, catFilter, fromDate, toDate]);
+  }, [apiExpenses, catFilter, fromDate, mockExpenses, toDate]);
 
-  const totalFiltered = round2(filtered.reduce((s, e) => s + e.amount, 0));
+  const totalFiltered =
+    DATA_MODE === "api" ? apiTotalAmount : round2(filtered.reduce((s, e) => s + e.amount, 0));
 
   const openNew = () => {
     setEditing(null);
     reset({
-      category: "Electricity",
+      category: (categories[0] as ExpenseCategory) || "Electricity",
       description: "",
       amount: 0,
       paymentMethod: "CASH",
@@ -87,7 +130,7 @@ export default function ExpensesPage() {
   const openEdit = (exp: Expense) => {
     setEditing(exp);
     reset({
-      category: exp.category,
+      category: exp.category as ExpenseCategory,
       description: exp.description,
       amount: exp.amount,
       paymentMethod: exp.paymentMethod,
@@ -98,7 +141,43 @@ export default function ExpensesPage() {
     setModalOpen(true);
   };
 
-  const onSubmit = (values: ExpenseForm) => {
+  const onSubmit = async (values: ExpenseForm) => {
+    if (DATA_MODE === "api") {
+      setSubmitting(true);
+      try {
+        if (editing) {
+          await apiRegistry.expenses.update(editing.id, {
+            category: values.category,
+            description: values.description,
+            amount: Number(values.amount),
+            paymentMethod: values.paymentMethod,
+            date: values.date,
+            referenceNumber: values.referenceNumber || null,
+            notes: values.notes || null,
+          });
+          toast.success("Expense draft updated");
+        } else {
+          await apiRegistry.expenses.create({
+            category: values.category,
+            description: values.description,
+            amount: Number(values.amount),
+            paymentMethod: values.paymentMethod,
+            date: values.date,
+            referenceNumber: values.referenceNumber || undefined,
+            notes: values.notes || undefined,
+          });
+          toast.success("Expense recorded as DRAFT");
+        }
+        setModalOpen(false);
+        await loadExpenses();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Unable to save expense");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const res = saveExpense({
       id: editing?.id,
       ...values,
@@ -110,6 +189,16 @@ export default function ExpensesPage() {
       setModalOpen(false);
     } else {
       toast.error(res.error);
+    }
+  };
+
+  const handleStatusTransition = async (id: string, nextStatus: "APPROVED" | "POSTED" | "REJECTED") => {
+    try {
+      await apiRegistry.expenses.setStatus(id, nextStatus);
+      toast.success(`Expense marked as ${nextStatus}`);
+      await loadExpenses();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to update expense status");
     }
   };
 
@@ -154,7 +243,24 @@ export default function ExpensesPage() {
       accessorKey: "amount",
       header: "Amount",
       cell: ({ row }) => (
-        <span className="font-bold tabular-nums">{formatCurrency(row.original.amount, cur)}</span>
+        <div className="space-y-1">
+          <span className="font-bold tabular-nums">{formatCurrency(row.original.amount, cur)}</span>
+          {row.original.status && (
+            <div>
+              <Badge
+                variant={
+                  row.original.status === "POSTED" || row.original.status === "APPROVED"
+                    ? "success"
+                    : row.original.status === "REJECTED"
+                    ? "danger"
+                    : "warning"
+                }
+              >
+                {row.original.status}
+              </Badge>
+            </div>
+          )}
+        </div>
       ),
     },
     {
@@ -162,20 +268,52 @@ export default function ExpensesPage() {
       header: "Actions",
       cell: ({ row }) =>
         hasPermission("expenses.manage") ? (
-          <div className="flex items-center gap-1">
-            <Button variant="outline" size="xs" onClick={() => openEdit(row.original)}>
-              <Edit className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                deleteExpense(row.original.id);
-                toast.info("Expense deleted");
-              }}
-            >
-              <Trash2 className="h-3.5 w-3.5 text-destructive" />
-            </Button>
+          <div className="flex flex-wrap items-center gap-1">
+            {(!row.original.status || row.original.status === "DRAFT") && (
+              <Button variant="outline" size="xs" onClick={() => openEdit(row.original)} title="Edit draft">
+                <Edit className="h-3.5 w-3.5" />
+              </Button>
+            )}
+            {DATA_MODE === "api" && row.original.status === "DRAFT" && (
+              <>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => void handleStatusTransition(row.original.id, "APPROVED")}
+                >
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  Approve
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void handleStatusTransition(row.original.id, "REJECTED")}
+                >
+                  <XCircle className="h-3.5 w-3.5 text-destructive" />
+                </Button>
+              </>
+            )}
+            {DATA_MODE === "api" && row.original.status === "APPROVED" && (
+              <Button
+                variant="success"
+                size="xs"
+                onClick={() => void handleStatusTransition(row.original.id, "POSTED")}
+              >
+                Post
+              </Button>
+            )}
+            {DATA_MODE !== "api" && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  deleteExpense(row.original.id);
+                  toast.info("Expense deleted");
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5 text-destructive" />
+              </Button>
+            )}
           </div>
         ) : null,
     },
@@ -187,6 +325,7 @@ export default function ExpensesPage() {
         Date: e.date,
         Category: e.category,
         Description: e.description,
+        Status: e.status || "POSTED",
         Amount: e.amount,
         "Payment Method": PAYMENT_METHOD_LABELS[e.paymentMethod],
         "Reference No": e.referenceNumber || "",
@@ -199,6 +338,24 @@ export default function ExpensesPage() {
     toast.success("Exported expenses to Excel");
   };
 
+  const handleExportCsv = async () => {
+    if (DATA_MODE !== "api") return;
+    try {
+      await apiRegistry.reports.downloadCsv(
+        "expenses",
+        {
+          category: catFilter === "ALL" ? undefined : catFilter,
+          fromDate: fromDate || undefined,
+          toDate: toDate || undefined,
+        },
+        "expense-report.csv"
+      );
+      toast.success("Downloaded expenses CSV");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to download CSV");
+    }
+  };
+
   return (
     <PermissionGuard permission="expenses.view">
       <div className="space-y-5">
@@ -208,6 +365,12 @@ export default function ExpensesPage() {
           breadcrumbs={[{ label: "Expense Management" }]}
           actions={
             <div className="flex gap-2">
+              {DATA_MODE === "api" && (
+                <Button variant="outline" size="sm" onClick={() => void handleExportCsv()}>
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  CSV
+                </Button>
+              )}
               <Button variant="outline" size="sm" onClick={handleExport}>
                 <Download className="h-3.5 w-3.5" />
                 Export Excel
@@ -231,12 +394,14 @@ export default function ExpensesPage() {
             tone="rose"
           />
           <StatCard
-            title="Total All-Time Expenses"
+            title="Approved / Posted Total"
             value={formatCurrency(
-              expenses.reduce((s, e) => s + e.amount, 0),
+              expenses
+                .filter((e) => !e.status || e.status === "APPROVED" || e.status === "POSTED")
+                .reduce((s, e) => s + e.amount, 0),
               cur
             )}
-            subtitle={`${expenses.length} total entries`}
+            subtitle={`${expenses.length} loaded entries`}
             icon={<Wallet className="h-5 w-5" />}
             tone="slate"
           />
@@ -245,6 +410,7 @@ export default function ExpensesPage() {
         <DataTable
           columns={columns}
           data={filtered}
+          isLoading={loading && filtered.length === 0}
           searchPlaceholder="Search expenses by description or reference..."
           toolbarExtras={
             <div className="flex flex-wrap gap-2">
@@ -262,16 +428,29 @@ export default function ExpensesPage() {
               />
               <Select
                 value={catFilter}
-                onChange={(e) => setCatFilter(e.target.value as "ALL" | ExpenseCategory)}
+                onChange={(e) => setCatFilter(e.target.value)}
                 className="w-48"
               >
                 <option value="ALL">All Categories</option>
-                {EXPENSE_CATEGORIES.map((c) => (
+                {categories.map((c) => (
                   <option key={c} value={c}>
                     {c}
                   </option>
                 ))}
               </Select>
+              {DATA_MODE === "api" && (
+                <Select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value as "ALL" | ExpenseStatus)}
+                  className="w-40"
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="DRAFT">Draft</option>
+                  <option value="APPROVED">Approved</option>
+                  <option value="POSTED">Posted</option>
+                  <option value="REJECTED">Rejected</option>
+                </Select>
+              )}
             </div>
           }
         />
@@ -279,14 +458,14 @@ export default function ExpensesPage() {
         <Modal
           open={modalOpen}
           onClose={() => setModalOpen(false)}
-          title={editing ? "Edit Expense Entry" : "Record New Expense"}
+          title={editing ? "Edit Expense Draft" : "Record New Expense"}
         >
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
+          <form onSubmit={(e) => void handleSubmit(onSubmit)(e)} className="space-y-5">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label requiredMark>Expense Category</Label>
                 <Select {...register("category")}>
-                  {EXPENSE_CATEGORIES.map((c) => (
+                  {categories.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -340,7 +519,9 @@ export default function ExpensesPage() {
               <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">{editing ? "Update Expense" : "Save Expense"}</Button>
+              <Button type="submit" isLoading={submitting} disabled={submitting}>
+                {editing ? "Update Expense" : "Save Expense"}
+              </Button>
             </div>
           </form>
         </Modal>

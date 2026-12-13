@@ -5,6 +5,9 @@ import { useSearchParams } from "next/navigation";
 import { Ban } from "lucide-react";
 import { toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
+import { SaleInvoice } from "@/types";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { InvoiceViewer } from "@/components/invoices/InvoiceViewer";
@@ -18,18 +21,41 @@ function InvoiceDetailsContent() {
   const searchParams = useSearchParams();
   const invParam = searchParams.get("invoice");
 
-  const invoices = usePosStore((s) => s.invoices);
+  const mockInvoices = usePosStore((s) => s.invoices);
   const hasPermission = usePosStore((s) => s.hasPermission);
   const cancelInvoice = usePosStore((s) => s.cancelInvoice);
 
-  const [selectedInvNum, setSelectedInvNum] = React.useState(
-    invParam || invoices[0]?.invoiceNumber || ""
-  );
+  const [apiInvoices, setApiInvoices] = React.useState<SaleInvoice[]>([]);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
+  const [selectedInvNum, setSelectedInvNum] = React.useState(invParam || "");
   const [cancelOpen, setCancelOpen] = React.useState(false);
+
+  const loadInvoices = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const res = await apiRegistry.sales.list({ limit: 100 });
+      setApiInvoices(res.items);
+      if (!selectedInvNum && res.items[0]) {
+        setSelectedInvNum(invParam || res.items[0].invoiceNumber);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load invoices");
+    } finally {
+      setLoading(false);
+    }
+  }, [invParam, selectedInvNum]);
+
+  React.useEffect(() => {
+    void loadInvoices();
+  }, [loadInvoices]);
+
+  const invoices = DATA_MODE === "api" ? apiInvoices : mockInvoices;
 
   React.useEffect(() => {
     if (invParam) setSelectedInvNum(invParam);
-  }, [invParam]);
+    else if (!selectedInvNum && invoices[0]) setSelectedInvNum(invoices[0].invoiceNumber);
+  }, [invParam, invoices, selectedInvNum]);
 
   const invoice = invoices.find((i) => i.invoiceNumber === selectedInvNum) || invoices[0];
 
@@ -65,12 +91,24 @@ function InvoiceDetailsContent() {
         }
       />
 
-      {!invoice ? (
+      {loading && !invoice ? (
+        <Card>
+          <CardContent className="p-8 text-center text-sm text-muted-foreground">
+            Loading invoice details...
+          </CardContent>
+        </Card>
+      ) : !invoice ? (
         <EmptyState title="No Invoices Available" description="Complete a POS sale to inspect GST invoice details." />
       ) : (
         <Card>
           <CardContent className="p-5">
-            <InvoiceViewer invoice={invoice} isDuplicate={invoice.reprintCount > 0} />
+            <InvoiceViewer
+              invoice={invoice}
+              isDuplicate={invoice.reprintCount > 0}
+              onReprintLogged={() => {
+                if (DATA_MODE === "api") void loadInvoices();
+              }}
+            />
           </CardContent>
         </Card>
       )}
@@ -79,13 +117,23 @@ function InvoiceDetailsContent() {
         <ManagerAuthModal
           open={cancelOpen}
           onClose={() => setCancelOpen(false)}
-          onAuthorized={(authorizer, reason) => {
+          onAuthorized={async (authorizer, reason) => {
+            if (DATA_MODE === "api") {
+              try {
+                await apiRegistry.sales.cancel(invoice.id, reason);
+                toast.success(`Cancelled ${invoice.invoiceNumber}`);
+                await loadInvoices();
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Failed to cancel invoice");
+              }
+              return;
+            }
             const res = cancelInvoice(invoice.id, reason, authorizer);
             if (res.ok) toast.success(`Cancelled ${invoice.invoiceNumber} and restored stock`);
             else toast.error(res.error);
           }}
           title={`Cancel Invoice ${invoice.invoiceNumber}`}
-          description="Cancelling a completed invoice reverses stock deductions and records an immutable audit trail."
+          description="Cancelling a completed invoice preserves the immutable audit trail and reverses customer credit where applicable."
         />
       )}
     </div>

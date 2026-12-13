@@ -20,6 +20,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 type CategoryForm = z.infer<typeof categorySchema>;
 
@@ -65,7 +67,22 @@ export default function CategoriesPage() {
     setModalOpen(true);
   };
 
-  const onSubmit = (values: CategoryForm) => {
+  const onSubmit = async (values: CategoryForm) => {
+    if (DATA_MODE === "api") {
+      try {
+        const saved = editing
+          ? await apiRegistry.categories.update(editing.id, values)
+          : await apiRegistry.categories.create(values);
+        usePosStore.setState((state) => ({
+          categories: editing
+            ? state.categories.map((item) => item.id === editing.id ? { ...item, ...saved, description: (saved as any).description ?? undefined } : item)
+            : [...state.categories, { ...(saved as any), subcategories: (saved as any).subcategories ?? [], createdAt: (saved as any).created_at ?? new Date().toISOString() }],
+        }));
+        toast.success(editing ? "Category updated" : "Category created");
+        setModalOpen(false);
+      } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to save category"); }
+      return;
+    }
     const res = saveCategory({ id: editing?.id, ...values });
     if (res.ok) {
       toast.success(editing ? "Category updated" : "Category created");
@@ -164,7 +181,11 @@ export default function CategoriesPage() {
           <Button
             variant="ghost"
             size="xs"
-            onClick={() => {
+            onClick={async () => {
+              if (DATA_MODE === "api") {
+                try { await apiRegistry.categories.update(row.original.id, { status: row.original.status === "ACTIVE" ? "INACTIVE" : "ACTIVE" }); usePosStore.setState((state) => ({ categories: state.categories.map((item) => item.id === row.original.id ? { ...item, status: item.status === "ACTIVE" ? "INACTIVE" : "ACTIVE" } : item) })); toast.success("Category status updated"); } catch (error) { toast.error(error instanceof Error ? error.message : "Unable to update category"); }
+                return;
+              }
               toggleCategoryStatus(row.original.id);
               toast.success("Category status updated");
             }}

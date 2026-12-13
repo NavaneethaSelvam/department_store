@@ -14,6 +14,7 @@ import { SIDEBAR_NAV } from "@/components/navigation/navConfig";
 import { usePosStore } from "@/store/usePosStore";
 import { cn } from "@/utils/cn";
 import { StoreBrand } from "./StoreBrand";
+import { DATA_MODE } from "@/services/api/client";
 
 interface SidebarProps {
   open: boolean;
@@ -229,8 +230,8 @@ export function Sidebar({ open, onClose }: SidebarProps) {
         <div className="flex items-center justify-between gap-2">
           <span>Durozen POS v1.0</span>
 
-          <span className="rounded bg-amber-500/20 px-2 py-0.5 text-xs font-medium text-amber-300">
-            Mock Mode
+          <span className={DATA_MODE === "mock" ? "rounded bg-amber-500/20 px-2 py-0.5 text-xs font-medium text-amber-300" : "rounded bg-emerald-500/20 px-2 py-0.5 text-xs font-medium text-emerald-300"}>
+            {DATA_MODE === "mock" ? "Mock Mode" : "API Mode"}
           </span>
         </div>
       </div>

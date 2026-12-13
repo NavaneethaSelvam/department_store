@@ -9,6 +9,8 @@ import { usePosStore } from "@/store/usePosStore";
 import { InvoiceStatus, SaleInvoice } from "@/types";
 import { formatCurrency, formatDateTime } from "@/utils/format";
 import { downloadInvoicePdf } from "@/utils/export";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { DataTable } from "@/components/shared/DataTable";
@@ -20,24 +22,63 @@ import { Select } from "@/components/ui/select";
 import { Modal } from "@/components/ui/dialog";
 
 export default function GstInvoiceListPage() {
-  const invoices = usePosStore((s) => s.invoices);
+  const mockInvoices = usePosStore((s) => s.invoices);
   const settings = usePosStore((s) => s.settings);
 
+  const [apiInvoices, setApiInvoices] = React.useState<SaleInvoice[]>([]);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
   const [statusFilter, setStatusFilter] = React.useState<"ALL" | InvoiceStatus>("ALL");
   const [fromDate, setFromDate] = React.useState("");
   const [toDate, setToDate] = React.useState("");
   const [previewInvoice, setPreviewInvoice] = React.useState<SaleInvoice | null>(null);
   const cur = settings.currencySymbol;
 
+  const loadInvoices = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const res = await apiRegistry.gst.invoices({
+        status: statusFilter === "ALL" ? undefined : statusFilter,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        limit: 100,
+      });
+      setApiInvoices(res.items);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load GST invoices");
+    } finally {
+      setLoading(false);
+    }
+  }, [fromDate, statusFilter, toDate]);
+
+  React.useEffect(() => {
+    void loadInvoices();
+  }, [loadInvoices]);
+
   const filtered = React.useMemo(() => {
-    return invoices.filter((inv) => {
+    if (DATA_MODE === "api") return apiInvoices;
+    return mockInvoices.filter((inv) => {
       if (statusFilter !== "ALL" && inv.status !== statusFilter) return false;
       const d = inv.createdAt.slice(0, 10);
       if (fromDate && d < fromDate) return false;
       if (toDate && d > toDate) return false;
       return true;
     });
-  }, [invoices, statusFilter, fromDate, toDate]);
+  }, [apiInvoices, fromDate, mockInvoices, statusFilter, toDate]);
+
+  const handleDownloadPdf = async (inv: SaleInvoice) => {
+    if (DATA_MODE === "api") {
+      try {
+        await apiRegistry.sales.downloadPdf(inv.id, `${inv.invoiceNumber}.pdf`, inv.reprintCount > 0);
+        toast.success("Downloaded server PDF");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to download PDF");
+      }
+      return;
+    }
+    downloadInvoicePdf(inv, settings, inv.reprintCount > 0);
+    toast.success("Downloaded PDF");
+  };
 
   const columns: ColumnDef<SaleInvoice>[] = [
     {
@@ -134,10 +175,7 @@ export default function GstInvoiceListPage() {
           <Button
             variant="ghost"
             size="xs"
-            onClick={() => {
-              downloadInvoicePdf(row.original, settings, row.original.reprintCount > 0);
-              toast.success("Downloaded PDF");
-            }}
+            onClick={() => void handleDownloadPdf(row.original)}
           >
             <Download className="h-3.5 w-3.5" />
           </Button>
@@ -145,6 +183,10 @@ export default function GstInvoiceListPage() {
       ),
     },
   ];
+
+  const livePreview = previewInvoice
+    ? filtered.find((i) => i.id === previewInvoice.id) || previewInvoice
+    : null;
 
   return (
     <PermissionGuard permission="invoices.view">
@@ -166,6 +208,7 @@ export default function GstInvoiceListPage() {
         <DataTable
           columns={columns}
           data={filtered}
+          isLoading={loading && filtered.length === 0}
           searchPlaceholder="Search invoice number, customer, or GSTIN..."
           toolbarExtras={
             <div className="flex flex-wrap items-center gap-2">
@@ -199,14 +242,18 @@ export default function GstInvoiceListPage() {
         />
 
         <Modal
-          open={Boolean(previewInvoice)}
+          open={Boolean(livePreview)}
           onClose={() => setPreviewInvoice(null)}
-          title={`Tax Invoice — ${previewInvoice?.invoiceNumber || ""}`}
+          title={`Tax Invoice — ${livePreview?.invoiceNumber || ""}`}
           size="xl"
         >
-          {previewInvoice && (
+          {livePreview && (
             <InvoiceViewer
-              invoice={invoices.find((i) => i.id === previewInvoice.id) || previewInvoice}
+              invoice={livePreview}
+              isDuplicate={livePreview.reprintCount > 0}
+              onReprintLogged={() => {
+                if (DATA_MODE === "api") void loadInvoices();
+              }}
             />
           )}
         </Modal>

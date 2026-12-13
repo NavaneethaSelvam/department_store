@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { usePosStore } from "@/store/usePosStore";
+import { DATA_MODE } from "@/services/api/client";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -103,6 +104,11 @@ export function ManagerAuthModal({
       return;
     }
 
+    if (DATA_MODE === "api") {
+      setError("This operation requires a signed-in Store Manager or Super Admin account.");
+      return;
+    }
+
     const authorizer = verifyManagerPin(pin);
     if (!authorizer) {
       setError("Invalid Manager / Owner authorization PIN (Demo PINs: 1234 or 5678)");
@@ -135,7 +141,7 @@ export function ManagerAuthModal({
           </div>
         )}
 
-        {!isAlreadyAdminOrManager && (
+        {!isAlreadyAdminOrManager && DATA_MODE !== "api" && (
           <div className="space-y-1.5">
             <Label requiredMark>Owner / Manager 4-Digit PIN</Label>
             <Input
@@ -146,6 +152,11 @@ export function ManagerAuthModal({
               placeholder="Enter PIN (Owner: 1234, Manager: 5678)"
             />
           </div>
+        )}
+        {!isAlreadyAdminOrManager && DATA_MODE === "api" && (
+          <p className="text-sm font-medium text-amber-700 dark:text-amber-300">
+            Backend authorization requires signing in as a Store Manager or Super Admin.
+          </p>
         )}
 
         {error && <p className="text-sm font-medium text-destructive">{error}</p>}

@@ -267,6 +267,29 @@ export interface InvoiceLineItem {
 
 export type InvoiceStatus = "COMPLETED" | "CANCELLED" | "PARTIALLY_RETURNED" | "RETURNED";
 
+export type PaymentStatus = "PAID" | "PARTIAL" | "PENDING" | "REFUNDED" | "CANCELLED";
+
+export interface PaymentRecord {
+  id: string;
+  receiptNumber: string;
+  paymentType: "SALE_PAYMENT" | "CUSTOMER_CREDIT" | "REFUND";
+  saleId?: string;
+  invoiceNumber?: string;
+  customerId?: string;
+  customerName?: string;
+  method: Exclude<PaymentMethod, "SPLIT" | "CREDIT">;
+  amount: number;
+  referenceNumber?: string;
+  status: "RECORDED" | "PENDING_VERIFICATION" | "REVERSED";
+  gatewayVerified: boolean;
+  verificationNote?: string;
+  notes?: string;
+  recordedBy: string;
+  recordedByName: string;
+  paidAt: string;
+  createdAt: string;
+}
+
 export interface SaleInvoice {
   id: string;
   invoiceNumber: string;
@@ -278,6 +301,14 @@ export interface SaleInvoice {
   customerMobile?: string;
   customerGstin?: string;
   isInterState: boolean;
+  storeSnapshot?: {
+    storeName: string;
+    storeAddress: string;
+    gstin: string;
+    storeState: string;
+    storeStateCode: string;
+    invoiceFooter: string;
+  };
   items: InvoiceLineItem[];
   grossSubtotal: number;
   itemDiscountsTotal: number;
@@ -292,6 +323,8 @@ export interface SaleInvoice {
   gstTotal: number;
   roundOff: number;
   grandTotal: number;
+  paidAmount?: number;
+  paymentStatus?: PaymentStatus;
   paymentMethod: PaymentMethod;
   paymentReference?: string;
   splitPayments?: SplitPaymentDetail[];
@@ -300,6 +333,8 @@ export interface SaleInvoice {
   creditAmount: number;
   status: InvoiceStatus;
   reprintCount: number;
+  inventorySyncStatus?: string;
+  inventorySyncNote?: string;
   cancelledReason?: string;
   cancelledBy?: string;
   cancelledAt?: string;
@@ -448,17 +483,30 @@ export interface ReturnLineItem {
   condition: ReturnCondition;
 }
 
+export type ReturnStatus = "PENDING_APPROVAL" | "APPROVED" | "REFUNDED" | "REJECTED";
+
 export interface SalesReturn {
   id: string;
   returnNumber: string;
-  invoiceId: string;
+  invoiceId?: string;
+  saleId?: string;
   invoiceNumber: string;
+  customerId?: string;
   customerName: string;
+  returnDate?: string;
   items: ReturnLineItem[];
+  taxableRefundTotal?: number;
+  cgstRefundTotal?: number;
+  sgstRefundTotal?: number;
+  igstRefundTotal?: number;
   totalRefundAmount: number;
-  refundMethod: Exclude<PaymentMethod, "SPLIT" | "CREDIT">;
+  refundMethod?: Exclude<PaymentMethod, "SPLIT" | "CREDIT"> | "CREDIT_ADJUSTMENT";
+  status?: ReturnStatus;
+  inventorySyncStatus?: string;
+  inventorySyncNote?: string;
   reason: string;
-  authorizedBy: string;
+  authorizedBy?: string;
+  approvedBy?: string;
   processedBy: string;
   createdAt: string;
   idempotencyKey?: string;
@@ -472,16 +520,23 @@ export type ExpenseCategory =
   | "Maintenance"
   | "Other Expenses";
 
+export type ExpenseStatus = "DRAFT" | "APPROVED" | "POSTED" | "REJECTED";
+
 export interface Expense {
   id: string;
-  category: ExpenseCategory;
+  category: ExpenseCategory | string;
   description: string;
   amount: number;
   paymentMethod: Exclude<PaymentMethod, "SPLIT" | "CREDIT">;
   date: string;
   referenceNumber?: string;
   notes?: string;
+  attachmentUrl?: string;
+  status?: ExpenseStatus;
+  accountingSyncStatus?: string;
   recordedBy: string;
+  approvedBy?: string;
+  approvedAt?: string;
   createdAt: string;
 }
 
@@ -493,6 +548,7 @@ export type AuditModule =
   | "BARCODE"
   | "POS"
   | "INVOICES"
+  | "PAYMENTS"
   | "PURCHASES"
   | "INVENTORY"
   | "CUSTOMERS"
@@ -522,11 +578,13 @@ export interface StoreSettings {
   storeLogoUrl?: string;
   storeAddress: string;
   storeState: string;
+  storeStateCode?: string;
   storePhone: string;
   storeEmail: string;
   gstin: string;
   invoicePrefix: string;
   nextInvoiceNumber: number;
+  invoiceFooter?: string;
   taxRates: number[];
   currencySymbol: string;
   currencyCode: string;

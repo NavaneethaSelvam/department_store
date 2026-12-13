@@ -2,12 +2,14 @@
 
 import * as React from "react";
 import { ColumnDef } from "@tanstack/react-table";
-import { Printer, RotateCcw, Search } from "lucide-react";
+import { Check, Printer, RotateCcw, Search, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
-import { PaymentMethod, ReturnCondition, SalesReturn } from "@/types";
+import { PaymentMethod, ReturnCondition, SaleInvoice, SalesReturn } from "@/types";
 import { PAYMENT_METHOD_LABELS, RETURN_REASONS } from "@/constants";
 import { formatCurrency, formatDateTime, round2 } from "@/utils/format";
+import { DATA_MODE } from "@/services/api/client";
+import { apiRegistry } from "@/services/api/endpoints";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { DataTable } from "@/components/shared/DataTable";
@@ -28,27 +30,68 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+type RefundMethodOption = Exclude<PaymentMethod, "SPLIT" | "CREDIT"> | "CREDIT_ADJUSTMENT";
+
 export default function SalesReturnsPage() {
-  const invoices = usePosStore((s) => s.invoices);
-  const returns = usePosStore((s) => s.returns);
+  const mockInvoices = usePosStore((s) => s.invoices);
+  const mockReturns = usePosStore((s) => s.returns);
   const settings = usePosStore((s) => s.settings);
   const hasPermission = usePosStore((s) => s.hasPermission);
   const processSalesReturn = usePosStore((s) => s.processSalesReturn);
 
   const cur = settings.currencySymbol;
 
+  const [apiInvoices, setApiInvoices] = React.useState<SaleInvoice[]>([]);
+  const [apiReturns, setApiReturns] = React.useState<SalesReturn[]>([]);
+  const [loading, setLoading] = React.useState(DATA_MODE === "api");
+  const [submitting, setSubmitting] = React.useState(false);
+
   const [invoiceSearch, setInvoiceSearch] = React.useState("");
-  const [selectedInvoiceId, setSelectedInvoiceId] = React.useState(
-    invoices.find((i) => i.status !== "CANCELLED" && i.status !== "RETURNED")?.id || ""
-  );
+  const [selectedInvoiceId, setSelectedInvoiceId] = React.useState("");
   const [returnInputs, setReturnInputs] = React.useState<
     Record<string, { qty: number; condition: ReturnCondition }>
   >({});
   const [reason, setReason] = React.useState(RETURN_REASONS[0]);
-  const [refundMethod, setRefundMethod] =
-    React.useState<Exclude<PaymentMethod, "SPLIT" | "CREDIT">>("CASH");
+  const [refundMethod, setRefundMethod] = React.useState<RefundMethodOption>("CASH");
   const [authModalOpen, setAuthModalOpen] = React.useState(false);
   const [receiptReturn, setReceiptReturn] = React.useState<SalesReturn | null>(null);
+
+  const loadData = React.useCallback(async () => {
+    if (DATA_MODE !== "api") return;
+    setLoading(true);
+    try {
+      const [salesRes, returnsRes] = await Promise.all([
+        apiRegistry.sales.list({ limit: 100 }),
+        apiRegistry.returns.list({ limit: 100 }),
+      ]);
+      setApiInvoices(salesRes.items);
+      setApiReturns(returnsRes.items);
+      if (!selectedInvoiceId) {
+        const firstEligible = salesRes.items.find(
+          (i) => i.status !== "CANCELLED" && i.status !== "RETURNED"
+        );
+        if (firstEligible) setSelectedInvoiceId(firstEligible.id);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to load sales returns data");
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedInvoiceId]);
+
+  React.useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const invoices = DATA_MODE === "api" ? apiInvoices : mockInvoices;
+  const returns = DATA_MODE === "api" ? apiReturns : mockReturns;
+
+  React.useEffect(() => {
+    if (DATA_MODE !== "api" && !selectedInvoiceId) {
+      const first = mockInvoices.find((i) => i.status !== "CANCELLED" && i.status !== "RETURNED");
+      if (first) setSelectedInvoiceId(first.id);
+    }
+  }, [mockInvoices, selectedInvoiceId]);
 
   const eligibleInvoices = React.useMemo(
     () =>
@@ -103,7 +146,7 @@ export default function SalesReturnsPage() {
     setAuthModalOpen(true);
   };
 
-  const handleAuthorizedReturn = (authorizerName: string) => {
+  const handleAuthorizedReturn = async (authorizerName: string) => {
     if (!activeInvoice) return;
     const items = activeInvoice.items
       .map((line) => ({
@@ -113,10 +156,40 @@ export default function SalesReturnsPage() {
       }))
       .filter((i) => i.quantity > 0);
 
+    if (DATA_MODE === "api") {
+      setSubmitting(true);
+      try {
+        const keyBase = `RET-${activeInvoice.id}-${Date.now()}`;
+        const created = await apiRegistry.returns.create({
+          saleId: activeInvoice.id,
+          items,
+          reason,
+          idempotencyKey: `${keyBase}-CREATE`,
+        });
+        const approved = await apiRegistry.returns.approve(created.id);
+        const refunded = await apiRegistry.returns.refund(approved.id, {
+          refundMethod,
+          idempotencyKey: `${keyBase}-REFUND`,
+        });
+        toast.success(
+          refunded.inventorySyncStatus === "PENDING_INTEGRATION"
+            ? `Return ${refunded.returnNumber} refunded. Inventory sync pending Member 1 integration.`
+            : `Return ${refunded.returnNumber} approved and refunded.`
+        );
+        setReceiptReturn(refunded);
+        await loadData();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Failed to process return");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const res = processSalesReturn({
       invoiceId: activeInvoice.id,
       items,
-      refundMethod,
+      refundMethod: refundMethod === "CREDIT_ADJUSTMENT" ? "CASH" : refundMethod,
       reason,
       authorizedBy: authorizerName,
       idempotencyKey: `RET-${activeInvoice.id}-${Date.now()}`,
@@ -129,6 +202,30 @@ export default function SalesReturnsPage() {
       setReceiptReturn(res.data);
     } else {
       toast.error(res.error);
+    }
+  };
+
+  const handleApprovePending = async (ret: SalesReturn) => {
+    try {
+      await apiRegistry.returns.approve(ret.id);
+      toast.success(`Approved return ${ret.returnNumber}`);
+      await loadData();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to approve return");
+    }
+  };
+
+  const handleIssueRefund = async (ret: SalesReturn) => {
+    try {
+      const refunded = await apiRegistry.returns.refund(ret.id, {
+        refundMethod: "CASH",
+        idempotencyKey: `REFUND-${ret.id}-${Date.now()}`,
+      });
+      toast.success(`Refunded ${refunded.returnNumber}`);
+      setReceiptReturn(refunded);
+      await loadData();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to issue refund");
     }
   };
 
@@ -180,22 +277,61 @@ export default function SalesReturnsPage() {
       accessorKey: "totalRefundAmount",
       header: "Refund",
       cell: ({ row }) => (
-        <span className="font-bold tabular-nums">
-          {formatCurrency(row.original.totalRefundAmount, cur)}
-        </span>
+        <div className="space-y-1">
+          <span className="font-bold tabular-nums">
+            {formatCurrency(row.original.totalRefundAmount, cur)}
+          </span>
+          {row.original.status && (
+            <div>
+              <Badge
+                variant={
+                  row.original.status === "REFUNDED"
+                    ? "success"
+                    : row.original.status === "APPROVED"
+                    ? "secondary"
+                    : row.original.status === "REJECTED"
+                    ? "danger"
+                    : "warning"
+                }
+              >
+                {row.original.status}
+              </Badge>
+            </div>
+          )}
+        </div>
       ),
     },
     {
       id: "actions",
-      header: "Receipt",
+      header: "Actions",
       cell: ({ row }) => (
-        <Button variant="outline" size="xs" onClick={() => setReceiptReturn(row.original)}>
-          <Printer className="h-3.5 w-3.5" />
-          Receipt
-        </Button>
+        <div className="flex flex-wrap items-center gap-1">
+          {DATA_MODE === "api" && row.original.status === "PENDING_APPROVAL" && hasPermission("returns.process") && (
+            <Button variant="outline" size="xs" onClick={() => void handleApprovePending(row.original)}>
+              <Check className="h-3.5 w-3.5" />
+              Approve
+            </Button>
+          )}
+          {DATA_MODE === "api" && row.original.status === "APPROVED" && hasPermission("returns.process") && (
+            <Button variant="success" size="xs" onClick={() => void handleIssueRefund(row.original)}>
+              <Wallet className="h-3.5 w-3.5" />
+              Refund
+            </Button>
+          )}
+          <Button variant="outline" size="xs" onClick={() => setReceiptReturn(row.original)}>
+            <Printer className="h-3.5 w-3.5" />
+            Receipt
+          </Button>
+        </div>
       ),
     },
   ];
+
+  const refundMethodLabel = (method?: string) => {
+    if (!method) return "Pending";
+    if (method === "CREDIT_ADJUSTMENT") return "Credit Adjustment";
+    return PAYMENT_METHOD_LABELS[method as PaymentMethod] || method;
+  };
 
   return (
     <PermissionGuard permission="returns.view">
@@ -211,7 +347,7 @@ export default function SalesReturnsPage() {
             <CardHeader>
               <CardTitle>Process Product Return</CardTitle>
               <CardDescription>
-                Sellable items return to active stock; damaged/unsellable items are isolated in Damaged Stock.
+                Sellable items route to active stock; damaged/unsellable items are recorded as Damaged. Server verifies remaining returnable quantities and pro-rata GST.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -345,25 +481,28 @@ export default function SalesReturnsPage() {
                       <Label requiredMark>Refund Method</Label>
                       <Select
                         value={refundMethod}
-                        onChange={(e) =>
-                          setRefundMethod(
-                            e.target.value as Exclude<PaymentMethod, "SPLIT" | "CREDIT">
-                          )
-                        }
+                        onChange={(e) => setRefundMethod(e.target.value as RefundMethodOption)}
                       >
                         <option value="CASH">Cash Refund</option>
                         <option value="UPI">UPI Refund</option>
                         <option value="CARD">Card Reversal</option>
+                        {DATA_MODE === "api" && (
+                          <option value="CREDIT_ADJUSTMENT">Customer Credit Adjustment</option>
+                        )}
                       </Select>
                     </div>
                     <div className="flex items-end justify-between gap-3 rounded-md bg-muted/40 p-3.5">
                       <div>
-                        <p className="text-sm text-muted-foreground">Total Refund</p>
+                        <p className="text-sm text-muted-foreground">Est. Refund</p>
                         <p className="text-xl font-bold tabular-nums">
                           {formatCurrency(estimatedRefund, cur)}
                         </p>
                       </div>
-                      <Button onClick={handleRequestReturn} disabled={estimatedRefund <= 0}>
+                      <Button
+                        onClick={handleRequestReturn}
+                        disabled={estimatedRefund <= 0 || submitting}
+                        isLoading={submitting}
+                      >
                         <RotateCcw className="h-4 w-4" />
                         Process Return
                       </Button>
@@ -379,6 +518,7 @@ export default function SalesReturnsPage() {
           <DataTable
             columns={columns}
             data={returns}
+            isLoading={loading && returns.length === 0}
             searchPlaceholder="Search return history by return no, invoice, or customer..."
           />
         </div>
@@ -386,7 +526,7 @@ export default function SalesReturnsPage() {
         <ManagerAuthModal
           open={authModalOpen}
           onClose={() => setAuthModalOpen(false)}
-          onAuthorized={(authorizer) => handleAuthorizedReturn(authorizer)}
+          onAuthorized={(authorizer) => void handleAuthorizedReturn(authorizer)}
           title="Authorize Sales Return & Refund"
           description={`Confirm refund of ${formatCurrency(estimatedRefund, cur)} for invoice ${
             activeInvoice?.invoiceNumber || ""
@@ -441,13 +581,19 @@ export default function SalesReturnsPage() {
               </div>
               <div className="flex justify-between text-base font-bold">
                 <span>
-                  Refunded via {PAYMENT_METHOD_LABELS[receiptReturn.refundMethod]}
+                  Refund via {refundMethodLabel(receiptReturn.refundMethod)}
                 </span>
                 <span>{formatCurrency(receiptReturn.totalRefundAmount, cur)}</span>
               </div>
               <p className="text-xs text-slate-600">
-                Reason: {receiptReturn.reason} · Authorized by: {receiptReturn.authorizedBy}
+                Reason: {receiptReturn.reason} · Authorized by:{" "}
+                {receiptReturn.approvedBy || receiptReturn.authorizedBy || receiptReturn.processedBy}
               </p>
+              {receiptReturn.inventorySyncStatus === "PENDING_INTEGRATION" && (
+                <p className="rounded bg-amber-50 p-2 text-xs text-amber-900">
+                  {receiptReturn.inventorySyncNote || "Inventory restock pending Member 1 integration."}
+                </p>
+              )}
             </div>
           )}
         </Modal>
