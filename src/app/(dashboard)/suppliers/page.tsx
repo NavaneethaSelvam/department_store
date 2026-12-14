@@ -15,6 +15,8 @@ import { SupplierForm } from "@/components/suppliers/SupplierForm";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/dialog";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 export default function SuppliersPage() {
   const suppliers = usePosStore((s) => s.suppliers);
@@ -96,7 +98,20 @@ export default function SuppliersPage() {
               <Button
                 variant="ghost"
                 size="xs"
-                onClick={() => {
+                onClick={async () => {
+                  if (DATA_MODE === "api") {
+                    try {
+                      const nextStatus = row.original.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
+                      const saved = await apiRegistry.suppliers.setStatus(row.original.id, nextStatus);
+                      usePosStore.setState((state) => ({
+                        suppliers: state.suppliers.map((s) => (s.id === row.original.id ? { ...s, ...saved } : s)),
+                      }));
+                      toast.success("Supplier status updated");
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Unable to update supplier status");
+                    }
+                    return;
+                  }
                   toggleSupplierStatus(row.original.id);
                   toast.success("Supplier status updated");
                 }}

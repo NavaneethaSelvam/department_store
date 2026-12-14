@@ -20,6 +20,8 @@ import { EntityStatus, Product } from "@/types";
 import { formatCurrency, formatDateTime } from "@/utils/format";
 import { getSellableItems } from "@/utils/barcode";
 import { exportToExcel, parseExcelFile } from "@/utils/export";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { DataTable } from "@/components/shared/DataTable";
@@ -89,7 +91,7 @@ export default function ProductsPage() {
     setBulkPriceOpen(true);
   };
 
-  const handleSaveBulkPrices = () => {
+  const handleSaveBulkPrices = async () => {
     const updates = sellables.map((s) => ({
       productId: s.productId,
       variantId: s.variantId,
@@ -97,6 +99,17 @@ export default function ProductsPage() {
       sellingPrice: priceEdits[s.key]?.sellingPrice ?? s.sellingPrice,
       mrp: priceEdits[s.key]?.mrp ?? s.mrp,
     }));
+    if (DATA_MODE === "api") {
+      try {
+        const res = await apiRegistry.products.bulkPrices({ updates });
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success(`Updated pricing for ${res.updatedCount} item(s)`);
+        setBulkPriceOpen(false);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to update bulk prices");
+      }
+      return;
+    }
     const res = bulkUpdatePrices(updates);
     if (res.ok) {
       toast.success("Bulk prices updated successfully");
@@ -176,6 +189,13 @@ export default function ProductsPage() {
         openingStock: Number(r.openingStock || r["Opening Stock"] || 0),
         minStock: Number(r.minStock || r["Min Stock"] || 10),
       }));
+      if (DATA_MODE === "api") {
+        const res = await apiRegistry.products.import(mapped);
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success(`Imported ${res.importedCount} product(s).`);
+        setImportOpen(false);
+        return;
+      }
       const res = importProductsBatch(mapped);
       if (res.ok && res.data) {
         toast.success(
@@ -300,7 +320,20 @@ export default function ProductsPage() {
             <Button
               variant="ghost"
               size="xs"
-              onClick={() => {
+              onClick={async () => {
+                if (DATA_MODE === "api") {
+                  try {
+                    const nextStatus = row.original.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
+                    const saved = await apiRegistry.products.setStatus(row.original.id, nextStatus);
+                    usePosStore.setState((state) => ({
+                      products: state.products.map((p) => (p.id === row.original.id ? { ...p, ...saved } : p)),
+                    }));
+                    toast.success("Product status updated");
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : "Unable to update product status");
+                  }
+                  return;
+                }
                 toggleProductStatus(row.original.id);
                 toast.success("Product status updated");
               }}

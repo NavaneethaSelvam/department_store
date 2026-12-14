@@ -522,7 +522,11 @@ export class ReportsService {
     const eWhere: string[] = [`status IN ('APPROVED', 'POSTED')`];
     this.buildDateWhere('expense_date', filter, eValues, eWhere);
 
-    const [saleRows, returnRows, expenseRows, custCreditRows, paySummary] = await Promise.all([
+    const pValues: unknown[] = [];
+    const pWhere: string[] = [`status = 'RECEIVED'`];
+    this.buildDateWhere('purchase_date', filter, pValues, pWhere);
+
+    const [saleRows, returnRows, expenseRows, purchaseRows, supplierPayableRows, custCreditRows, paySummary] = await Promise.all([
       this.dataSource.query(
         `SELECT
            COUNT(*)::int AS invoice_count,
@@ -550,6 +554,17 @@ export class ReportsService {
         eValues,
       ),
       this.dataSource.query(
+        `SELECT
+           COUNT(*)::int AS purchase_count,
+           COALESCE(SUM(grand_total), 0)::text AS total_purchases,
+           COALESCE(SUM(paid_amount), 0)::text AS total_paid
+         FROM purchases WHERE ${pWhere.join(' AND ')}`,
+        pValues,
+      ),
+      this.dataSource.query(
+        `SELECT COALESCE(SUM(outstanding_balance), 0)::text AS supplier_payables FROM suppliers`,
+      ),
+      this.dataSource.query(
         `SELECT COALESCE(SUM(outstanding_balance), 0)::text AS customer_credit_outstanding FROM customers`,
       ),
       this.paymentMethodReport(filter),
@@ -558,12 +573,14 @@ export class ReportsService {
     const s = saleRows[0] ?? {};
     const r = returnRows[0] ?? {};
     const e = expenseRows[0] ?? {};
+    const p = purchaseRows[0] ?? {};
 
     const grossSalesPaise = toPaise(String(s.grand_total ?? '0'));
     const totalReturnsPaise = toPaise(String(r.total_refund ?? '0'));
     const netSalesPaise = Math.max(0, grossSalesPaise - totalReturnsPaise);
     const totalDiscountsPaise = toPaise(String(s.total_discount ?? '0'));
     const totalExpensesPaise = toPaise(String(e.total_expenses ?? '0'));
+    const totalPurchasesPaise = toPaise(String(p.total_purchases ?? '0'));
     const taxableSalesPaise = toPaise(String(s.taxable_total ?? '0'));
     const taxableRefundPaise = toPaise(String(r.taxable_refund ?? '0'));
     const netTaxableRevenuePaise = Math.max(0, taxableSalesPaise - taxableRefundPaise);
@@ -585,6 +602,7 @@ export class ReportsService {
       invoiceCount: Number(s.invoice_count ?? 0),
       returnCount: Number(r.return_count ?? 0),
       expenseCount: Number(e.expense_count ?? 0),
+      purchaseCount: Number(p.purchase_count ?? 0),
       grossSubtotal: fromPaise(toPaise(String(s.gross_subtotal ?? '0'))),
       grossSales: fromPaise(grossSalesPaise),
       totalReturns: fromPaise(totalReturnsPaise),
@@ -593,6 +611,9 @@ export class ReportsService {
       taxableTotal: fromPaise(taxableSalesPaise),
       gstTotal: fromPaise(toPaise(String(s.gst_total ?? '0'))),
       totalExpenses: fromPaise(totalExpensesPaise),
+      totalPurchases: fromPaise(totalPurchasesPaise),
+      totalPurchasePaid: fromPaise(toPaise(String(p.total_paid ?? '0'))),
+      outstandingSupplierPayables: fromPaise(toPaise(String(supplierPayableRows[0]?.supplier_payables ?? '0'))),
       cogs: fromPaise(cogsPaise),
       grossProfitEstimate: fromPaise(grossProfitEstimatePaise),
       netOperatingProfit: fromPaise(netOperatingProfitPaise),
@@ -600,6 +621,332 @@ export class ReportsService {
       paymentRows: paySummary.items,
       purchaseIntegrationPending: !this.inventory.isAvailable(),
     };
+  }
+
+  async purchaseReport(filter: ReportFilter & { tab?: string }) {
+    const { page, limit, offset } = this.paginate(filter);
+    const tab = (filter.tab ?? 'daily').toLowerCase();
+    const values: unknown[] = [];
+    const where: string[] = [`p.status <> 'CANCELLED'`];
+    this.buildDateWhere('p.purchase_date', filter, values, where);
+    if (filter.search?.trim()) {
+      values.push(`%${filter.search.trim()}%`);
+      where.push(`(p.purchase_number ILIKE $${values.length} OR p.supplier_invoice_number ILIKE $${values.length} OR sup.name ILIKE $${values.length})`);
+    }
+    const whereClause = `WHERE ${where.join(' AND ')}`;
+
+    const [summaryRows, supRows] = await Promise.all([
+      this.dataSource.query(
+        `SELECT
+           COUNT(*)::int AS purchase_count,
+           COALESCE(SUM(p.subtotal), 0)::text AS subtotal,
+           COALESCE(SUM(p.gst_total), 0)::text AS gst_total,
+           COALESCE(SUM(p.grand_total), 0)::text AS grand_total,
+           COALESCE(SUM(p.paid_amount), 0)::text AS paid_amount
+         FROM purchases p
+         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+         ${whereClause}`,
+        values,
+      ),
+      this.dataSource.query(
+        `SELECT COALESCE(SUM(outstanding_balance), 0)::text AS outstanding_payables FROM suppliers`,
+      ),
+    ]);
+
+    const s = summaryRows[0] ?? {};
+    const grandPaise = toPaise(String(s.grand_total ?? '0'));
+    const paidPaise = toPaise(String(s.paid_amount ?? '0'));
+    const summary = {
+      purchaseCount: Number(s.purchase_count ?? 0),
+      subtotal: fromPaise(toPaise(String(s.subtotal ?? '0'))),
+      gstTotal: fromPaise(toPaise(String(s.gst_total ?? '0'))),
+      totalPurchases: fromPaise(grandPaise),
+      paidAmount: fromPaise(paidPaise),
+      pendingAmount: fromPaise(Math.max(0, grandPaise - paidPaise)),
+      supplierPayables: fromPaise(toPaise(String(supRows[0]?.outstanding_payables ?? '0'))),
+    };
+
+    if (tab === 'monthly') {
+      const rows = await this.dataSource.query(
+        `SELECT
+           TO_CHAR(p.purchase_date, 'YYYY-MM') AS month,
+           COUNT(*)::int AS purchase_count,
+           COALESCE(SUM(p.subtotal), 0)::text AS subtotal,
+           COALESCE(SUM(p.gst_total), 0)::text AS gst_total,
+           COALESCE(SUM(p.grand_total), 0)::text AS total_amount,
+           COALESCE(SUM(p.paid_amount), 0)::text AS paid_amount
+         FROM purchases p
+         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+         ${whereClause}
+         GROUP BY TO_CHAR(p.purchase_date, 'YYYY-MM')
+         ORDER BY month DESC`,
+        values,
+      );
+      const items = rows.map((row: Record<string, any>) => {
+        const total = toPaise(String(row.total_amount ?? '0'));
+        const paid = toPaise(String(row.paid_amount ?? '0'));
+        return {
+          month: row.month,
+          purchaseCount: Number(row.purchase_count),
+          subtotal: fromPaise(toPaise(String(row.subtotal ?? '0'))),
+          gstTotal: fromPaise(toPaise(String(row.gst_total ?? '0'))),
+          totalAmount: fromPaise(total),
+          paidAmount: fromPaise(paid),
+          pendingAmount: fromPaise(Math.max(0, total - paid)),
+        };
+      });
+      return this.buildPaginatedResult(items, page, limit, offset, summary);
+    }
+
+    if (tab === 'supplier') {
+      const rows = await this.dataSource.query(
+        `SELECT
+           sup.id AS supplier_id,
+           COALESCE(sup.name, 'Unknown Supplier') AS supplier_name,
+           COALESCE(sup.mobile, '') AS mobile,
+           COUNT(p.id)::int AS purchase_count,
+           COALESCE(SUM(p.grand_total), 0)::text AS total_amount,
+           COALESCE(SUM(p.paid_amount), 0)::text AS paid_amount,
+           COALESCE(sup.outstanding_balance, 0)::text AS outstanding_balance
+         FROM purchases p
+         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+         ${whereClause}
+         GROUP BY sup.id, sup.name, sup.mobile, sup.outstanding_balance
+         ORDER BY SUM(p.grand_total) DESC`,
+        values,
+      );
+      const items = rows.map((row: Record<string, any>) => ({
+        supplierId: row.supplier_id,
+        supplierName: row.supplier_name,
+        mobile: row.mobile,
+        purchaseCount: Number(row.purchase_count),
+        totalAmount: fromPaise(toPaise(String(row.total_amount ?? '0'))),
+        paidAmount: fromPaise(toPaise(String(row.paid_amount ?? '0'))),
+        outstandingBalance: fromPaise(toPaise(String(row.outstanding_balance ?? '0'))),
+      }));
+      return this.buildPaginatedResult(items, page, limit, offset, summary);
+    }
+
+    if (tab === 'product') {
+      const rows = await this.dataSource.query(
+        `SELECT
+           pi.sellable_key,
+           MAX(pr.name) AS product_name,
+           MAX(COALESCE(pv.sku, pr.sku)) AS sku,
+           COALESCE(SUM(pi.quantity), 0)::numeric AS total_qty,
+           COALESCE(AVG(pi.purchase_price), 0)::text AS avg_cost,
+           COALESCE(SUM(pi.line_total), 0)::text AS total_cost
+         FROM purchase_items pi
+         INNER JOIN purchases p ON p.id = pi.purchase_id
+         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+         LEFT JOIN products pr ON pr.id = pi.product_id
+         LEFT JOIN product_variants pv ON pv.id = pi.variant_id
+         ${whereClause}
+         GROUP BY pi.sellable_key
+         ORDER BY SUM(pi.line_total) DESC`,
+        values,
+      );
+      const items = rows.map((row: Record<string, any>) => ({
+        sellableKey: row.sellable_key,
+        productName: row.product_name ?? row.sellable_key,
+        sku: row.sku ?? '',
+        totalQty: Number(row.total_qty),
+        avgCost: fromPaise(toPaise(String(row.avg_cost ?? '0'))),
+        totalCost: fromPaise(toPaise(String(row.total_cost ?? '0'))),
+      }));
+      return this.buildPaginatedResult(items, page, limit, offset, summary);
+    }
+
+    // Default 'daily' - individual purchase bills ordered by date descending
+    const rows = await this.dataSource.query(
+      `SELECT
+         p.id,
+         p.purchase_number,
+         p.supplier_invoice_number,
+         p.purchase_date::text AS purchase_date,
+         COALESCE(sup.name, 'Unknown Supplier') AS supplier_name,
+         p.subtotal::text AS subtotal,
+         p.gst_total::text AS gst_total,
+         p.grand_total::text AS grand_total,
+         p.paid_amount::text AS paid_amount,
+         p.payment_status,
+         p.status
+       FROM purchases p
+       LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+       ${whereClause}
+       ORDER BY p.purchase_date DESC, p.created_at DESC`,
+      values,
+    );
+    const items = rows.map((row: Record<string, any>) => {
+      const total = toPaise(String(row.grand_total ?? '0'));
+      const paid = toPaise(String(row.paid_amount ?? '0'));
+      return {
+        id: row.id,
+        purchaseNumber: row.purchase_number,
+        supplierInvoiceNumber: row.supplier_invoice_number,
+        purchaseDate: row.purchase_date,
+        supplierName: row.supplier_name,
+        subtotal: fromPaise(toPaise(String(row.subtotal ?? '0'))),
+        gstTotal: fromPaise(toPaise(String(row.gst_total ?? '0'))),
+        grandTotal: fromPaise(total),
+        paidAmount: fromPaise(paid),
+        pendingAmount: fromPaise(Math.max(0, total - paid)),
+        paymentStatus: row.payment_status,
+        status: row.status,
+      };
+    });
+    return this.buildPaginatedResult(items, page, limit, offset, summary);
+  }
+
+  async inventoryReport(filter: ReportFilter & { tab?: string }) {
+    const { page, limit, offset } = this.paginate(filter);
+    const tab = (filter.tab ?? 'current').toLowerCase();
+
+    const stockRows = await this.dataSource.query(
+      `SELECT
+         inv.sellable_key,
+         inv.product_id,
+         inv.variant_id,
+         p.name AS product_name,
+         COALESCE(pv.sku, p.sku) AS sku,
+         COALESCE(pv.barcode, p.barcode) AS barcode,
+         COALESCE(c.name, 'Uncategorized') AS category_name,
+         COALESCE(b.name, '') AS brand_name,
+         p.unit,
+         COALESCE(pv.purchase_price, p.purchase_price)::text AS purchase_price,
+         COALESCE(pv.selling_price, p.selling_price)::text AS selling_price,
+         COALESCE(pv.min_stock, p.min_stock)::numeric AS min_stock,
+         inv.current_stock::numeric AS current_stock,
+         inv.damaged_stock::numeric AS damaged_stock,
+         inv.expired_stock::numeric AS expired_stock,
+         inv.updated_at
+       FROM inventory_stock inv
+       INNER JOIN products p ON p.id = inv.product_id
+       LEFT JOIN product_variants pv ON pv.id = inv.variant_id
+       LEFT JOIN categories c ON c.id = p.category_id
+       LEFT JOIN brands b ON b.id = p.brand_id
+       WHERE p.status = 'ACTIVE' AND (pv.id IS NULL OR pv.status = 'ACTIVE')
+       ORDER BY p.name ASC, sku ASC`,
+    );
+
+    let totalUnits = 0;
+    let stockValueCostPaise = 0;
+    let stockValueSellingPaise = 0;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    let damagedUnits = 0;
+    let expiredUnits = 0;
+
+    const allStock = stockRows.map((row: Record<string, any>) => {
+      const current = Number(row.current_stock ?? 0);
+      const minStock = Number(row.min_stock ?? 0);
+      const damaged = Number(row.damaged_stock ?? 0);
+      const expired = Number(row.expired_stock ?? 0);
+      const costPaise = toPaise(String(row.purchase_price ?? '0'));
+      const sellPaise = toPaise(String(row.selling_price ?? '0'));
+
+      totalUnits += current;
+      stockValueCostPaise += Math.round(costPaise * current);
+      stockValueSellingPaise += Math.round(sellPaise * current);
+      if (current <= 0) outOfStockCount += 1;
+      else if (current <= minStock) lowStockCount += 1;
+      damagedUnits += damaged;
+      expiredUnits += expired;
+
+      return {
+        sellableKey: row.sellable_key,
+        productId: row.product_id,
+        variantId: row.variant_id,
+        productName: row.product_name,
+        sku: row.sku,
+        barcode: row.barcode,
+        categoryName: row.category_name,
+        brandName: row.brand_name,
+        unit: row.unit,
+        purchasePrice: fromPaise(costPaise),
+        sellingPrice: fromPaise(sellPaise),
+        minStock,
+        currentStock: current,
+        damagedStock: damaged,
+        expiredStock: expired,
+        stockValue: fromPaise(Math.round(costPaise * current)),
+      };
+    });
+
+    const summary = {
+      totalSkus: allStock.length,
+      totalUnits,
+      stockValueCost: fromPaise(stockValueCostPaise),
+      stockValueSelling: fromPaise(stockValueSellingPaise),
+      lowStockCount,
+      outOfStockCount,
+      damagedUnits,
+      expiredUnits,
+    };
+
+    if (tab === 'movements') {
+      const mValues: unknown[] = [];
+      const mWhere: string[] = ['1=1'];
+      this.buildDateWhere(`(sm.created_at AT TIME ZONE '${STORE_TZ}')::date`, filter, mValues, mWhere);
+      if (filter.search?.trim()) {
+        mValues.push(`%${filter.search.trim()}%`);
+        mWhere.push(`(p.name ILIKE $${mValues.length} OR sm.reference ILIKE $${mValues.length} OR sm.movement_type ILIKE $${mValues.length})`);
+      }
+      const movRows = await this.dataSource.query(
+        `SELECT
+           sm.id,
+           sm.sellable_key,
+           COALESCE(p.name, sm.sellable_key) AS product_name,
+           COALESCE(pv.sku, p.sku, '') AS sku,
+           sm.movement_type,
+           sm.previous_stock::numeric AS previous_stock,
+           sm.added_qty::numeric AS added_qty,
+           sm.reduced_qty::numeric AS reduced_qty,
+           sm.current_stock::numeric AS current_stock,
+           sm.reference,
+           sm.reason,
+           sm.user_name,
+           sm.created_at
+         FROM stock_movements sm
+         LEFT JOIN products p ON p.id = sm.product_id
+         LEFT JOIN product_variants pv ON pv.id = sm.variant_id
+         WHERE ${mWhere.join(' AND ')}
+         ORDER BY sm.created_at DESC`,
+        mValues,
+      );
+      const items = movRows.map((row: Record<string, any>) => ({
+        id: row.id,
+        sellableKey: row.sellable_key,
+        productName: row.product_name,
+        sku: row.sku,
+        movementType: row.movement_type,
+        previousStock: Number(row.previous_stock),
+        addedQty: Number(row.added_qty),
+        reducedQty: Number(row.reduced_qty),
+        currentStock: Number(row.current_stock),
+        reference: row.reference,
+        reason: row.reason ?? '',
+        userName: row.user_name ?? '',
+        createdAt: row.created_at,
+      }));
+      return this.buildPaginatedResult(items, page, limit, offset, summary);
+    }
+
+    const q = (filter.search ?? '').trim().toLowerCase();
+    const filtered = allStock.filter((row: Record<string, any>) => {
+      const matchSearch =
+        !q ||
+        String(row.productName).toLowerCase().includes(q) ||
+        String(row.sku).toLowerCase().includes(q) ||
+        String(row.barcode).toLowerCase().includes(q);
+      if (!matchSearch) return false;
+      if (tab === 'low') return row.currentStock > 0 && row.currentStock <= row.minStock;
+      if (tab === 'out') return row.currentStock <= 0;
+      if (tab === 'damaged') return row.damagedStock > 0 || row.expiredStock > 0;
+      return true;
+    });
+
+    return this.buildPaginatedResult(filtered, page, limit, offset, summary);
   }
 
   private sumField(items: Array<Record<string, any>>, field: string): number {

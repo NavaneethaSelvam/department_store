@@ -18,6 +18,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 export default function GenerateBarcodePage() {
   const products = usePosStore((s) => s.products);
@@ -40,11 +42,28 @@ export default function GenerateBarcodePage() {
     }
   }, [selectedItem]);
 
-  const handleAssignManual = (e: React.FormEvent) => {
+  const handleAssignManual = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedItem) return;
     if (selectedItem.barcode && selectedItem.barcode !== manualBarcode.trim()) {
       setAuthModalOpen(true);
+      return;
+    }
+    if (DATA_MODE === "api") {
+      try {
+        const res = await apiRegistry.barcodes.assign({
+          productId: selectedItem.productId,
+          variantId: selectedItem.variantId,
+          barcode: manualBarcode.trim() || undefined,
+          barcodeType: standard,
+          isRegeneration: false,
+        });
+        setManualBarcode(res.barcode);
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success(`Barcode ${res.barcode} assigned`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to assign barcode");
+      }
       return;
     }
     const res = assignOrRegenerateBarcode({
@@ -58,12 +77,28 @@ export default function GenerateBarcodePage() {
     else toast.error(res.error);
   };
 
-  const handleAutoGenerate = () => {
+  const handleAutoGenerate = async () => {
     if (!selectedItem) return;
     if (selectedItem.barcode) {
       setManualBarcode("");
       setStandard("CODE128");
       setAuthModalOpen(true);
+      return;
+    }
+    if (DATA_MODE === "api") {
+      try {
+        const res = await apiRegistry.barcodes.assign({
+          productId: selectedItem.productId,
+          variantId: selectedItem.variantId,
+          barcodeType: "CODE128",
+          isRegeneration: false,
+        });
+        setManualBarcode(res.barcode);
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success(`Generated Code 128 barcode: ${res.barcode}`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to generate barcode");
+      }
       return;
     }
     const res = assignOrRegenerateBarcode({
@@ -80,8 +115,25 @@ export default function GenerateBarcodePage() {
     }
   };
 
-  const handleAuthorizedRegenerate = (authorizerName: string) => {
+  const handleAuthorizedRegenerate = async (authorizerName: string) => {
     if (!selectedItem) return;
+    if (DATA_MODE === "api") {
+      try {
+        const res = await apiRegistry.barcodes.assign({
+          productId: selectedItem.productId,
+          variantId: selectedItem.variantId,
+          barcode: manualBarcode.trim() || undefined,
+          barcodeType: manualBarcode.trim() ? standard : "CODE128",
+          isRegeneration: true,
+        });
+        setManualBarcode(res.barcode);
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success(`Barcode regenerated: ${res.barcode} (Authorized by ${authorizerName})`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to regenerate barcode");
+      }
+      return;
+    }
     const res = assignOrRegenerateBarcode({
       productId: selectedItem.productId,
       variantId: selectedItem.variantId,

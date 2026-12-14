@@ -17,6 +17,8 @@ import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { BarcodeRenderer } from "@/components/shared/BarcodeRenderer";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 type ProductFormValues = z.infer<typeof productSchema>;
 
@@ -137,7 +139,53 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
     reader.readAsDataURL(file);
   };
 
-  const onSubmit = (values: ProductFormValues) => {
+  const onSubmit = async (values: ProductFormValues) => {
+    const payload = {
+      ...values,
+      barcode: values.barcode || undefined,
+      variants: values.hasVariants
+        ? values.variants.map((v, idx) => ({
+            id: v.id || undefined,
+            sku: v.sku,
+            barcode: v.barcode || undefined,
+            barcodeType: v.barcodeType,
+            size: v.size || undefined,
+            weight: v.weight || undefined,
+            color: v.color || undefined,
+            packagingQty: v.packagingQty || undefined,
+            purchasePrice: v.purchasePrice,
+            sellingPrice: v.sellingPrice,
+            mrp: v.mrp,
+            currentStock: v.currentStock ?? initialProduct?.variants[idx]?.currentStock ?? 0,
+            minStock: v.minStock,
+            status: v.status,
+          }))
+        : [],
+    };
+
+    if (DATA_MODE === "api") {
+      try {
+        const saved = initialProduct
+          ? await apiRegistry.products.update(initialProduct.id, payload)
+          : await apiRegistry.products.create(payload);
+        usePosStore.setState((state) => ({
+          products: initialProduct
+            ? state.products.map((p) => (p.id === initialProduct.id ? saved : p))
+            : [saved, ...state.products],
+        }));
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success(
+          initialProduct
+            ? `Updated ${saved.name}`
+            : `Created ${saved.name} (Barcode: ${saved.barcode})`
+        );
+        onSuccess(saved);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to save product");
+      }
+      return;
+    }
+
     const res = saveProduct({
       id: initialProduct?.id,
       ...values,

@@ -1,2 +1,52 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common'; import type {Request} from 'express'; import {PurchasesService} from './purchases.service'; import {CreatePurchaseDto} from './dto/create-purchase.dto'; import {assertPermission} from '../common/permissions.guard'; import {JwtPayload} from '../auth/auth.types';
-@Controller('purchases') export class PurchasesController{constructor(private readonly service:PurchasesService){} @Get() async list(@Query()q:any,@Req()r:Request&{user:JwtPayload}){assertPermission(r.user,'purchases.view');return {success:true,data:await this.service.list(q)}} @Get(':id') async find(@Param('id')id:string,@Req()r:Request&{user:JwtPayload}){assertPermission(r.user,'purchases.view');return {success:true,data:await this.service.find(id)}} @Post() async create(@Body()b:CreatePurchaseDto,@Req()r:Request&{user:JwtPayload}){assertPermission(r.user,'purchases.create');return {success:true,data:await this.service.create(b,r.user)}} @Post(':id/receive') async receive(@Param('id')id:string,@Req()r:Request&{user:JwtPayload}){assertPermission(r.user,'purchases.create');return {success:true,data:await this.service.receive(id,r.user)}} @Post(':id/cancel') async cancel(@Param('id')id:string,@Req()r:Request&{user:JwtPayload}){assertPermission(r.user,'purchases.create');return {success:true,data:await this.service.cancel(id)}}}
+import { Body, Controller, Get, Param, Post, Query, Req } from '@nestjs/common';
+import {
+  assertPermission,
+  extractCorrelationId,
+} from '../common/permissions.guard';
+import type { AuthenticatedRequest } from '../common/permissions.guard';
+import { CreatePurchaseDto, PurchaseQueryDto } from './dto/create-purchase.dto';
+import { PurchasesService } from './purchases.service';
+
+@Controller('purchases')
+export class PurchasesController {
+  constructor(private readonly service: PurchasesService) {}
+
+  @Get()
+  async list(@Query() q: PurchaseQueryDto, @Req() r: AuthenticatedRequest) {
+    assertPermission(r.user, 'purchases.view');
+    return { success: true, data: await this.service.list(q) };
+  }
+
+  @Get(':id')
+  async find(@Param('id') id: string, @Req() r: AuthenticatedRequest) {
+    assertPermission(r.user, 'purchases.view');
+    return { success: true, data: await this.service.find(id) };
+  }
+
+  @Post()
+  async create(@Body() b: CreatePurchaseDto, @Req() r: AuthenticatedRequest) {
+    assertPermission(r.user, 'purchases.create');
+    return {
+      success: true,
+      data: await this.service.create(b, r.user, extractCorrelationId(r)),
+    };
+  }
+
+  @Post(':id/receive')
+  async receive(@Param('id') id: string, @Req() r: AuthenticatedRequest) {
+    assertPermission(r.user, 'purchases.create');
+    return {
+      success: true,
+      data: await this.service.receive(id, r.user, extractCorrelationId(r)),
+    };
+  }
+
+  @Post(':id/cancel')
+  async cancel(@Param('id') id: string, @Req() r: AuthenticatedRequest) {
+    assertPermission(r.user, 'purchases.create');
+    return {
+      success: true,
+      data: await this.service.cancel(id, r.user, extractCorrelationId(r)),
+    };
+  }
+}

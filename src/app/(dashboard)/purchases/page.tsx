@@ -15,6 +15,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select } from "@/components/ui/select";
 import { Modal } from "@/components/ui/dialog";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 import {
   Table,
   TableBody,
@@ -45,7 +47,21 @@ export default function PurchaseHistoryPage() {
     });
   }, [purchases, supFilter, prodFilter]);
 
-  const handleReceiveDraft = (po: PurchaseOrder) => {
+  const handleReceiveDraft = async (po: PurchaseOrder) => {
+    if (DATA_MODE === "api") {
+      try {
+        const updated = await apiRegistry.purchases.receive(po.id);
+        usePosStore.setState((state) => ({
+          purchases: state.purchases.map((item) => (item.id === po.id ? updated : item)),
+        }));
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success(`Received ${po.purchaseNumber} & updated stock!`);
+        setViewingPo(null);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to receive purchase");
+      }
+      return;
+    }
     const res = savePurchase({
       id: po.id,
       supplierId: po.supplierId,

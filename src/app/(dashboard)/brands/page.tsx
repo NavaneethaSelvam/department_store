@@ -20,6 +20,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 type BrandForm = z.infer<typeof brandSchema>;
 
@@ -60,7 +62,24 @@ export default function BrandsPage() {
     setModalOpen(true);
   };
 
-  const onSubmit = (values: BrandForm) => {
+  const onSubmit = async (values: BrandForm) => {
+    if (DATA_MODE === "api") {
+      try {
+        const saved = editing
+          ? await apiRegistry.brands.update(editing.id, values)
+          : await apiRegistry.brands.create(values);
+        usePosStore.setState((state) => ({
+          brands: editing
+            ? state.brands.map((b) => (b.id === editing.id ? { ...b, ...saved } : b))
+            : [...state.brands, saved],
+        }));
+        toast.success(editing ? "Brand updated" : "Brand created");
+        setModalOpen(false);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to save brand");
+      }
+      return;
+    }
     const res = saveBrand({ id: editing?.id, ...values });
     if (res.ok) {
       toast.success(editing ? "Brand updated" : "Brand created");
@@ -113,7 +132,20 @@ export default function BrandsPage() {
           <Button
             variant="ghost"
             size="xs"
-            onClick={() => {
+            onClick={async () => {
+              if (DATA_MODE === "api") {
+                try {
+                  const nextStatus = row.original.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
+                  const saved = await apiRegistry.brands.update(row.original.id, { status: nextStatus });
+                  usePosStore.setState((state) => ({
+                    brands: state.brands.map((b) => (b.id === row.original.id ? { ...b, ...saved } : b)),
+                  }));
+                  toast.success("Brand status updated");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Unable to update brand");
+                }
+                return;
+              }
               toggleBrandStatus(row.original.id);
               toast.success("Brand status updated");
             }}

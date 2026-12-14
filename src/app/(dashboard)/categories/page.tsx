@@ -92,9 +92,41 @@ export default function CategoriesPage() {
     }
   };
 
-  const handleAddSub = (e: React.FormEvent) => {
+  const handleAddSub = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!subModalCat) return;
+    if (DATA_MODE === "api") {
+      const trimmed = newSubName.trim();
+      if (!trimmed) {
+        toast.error("Enter subcategory name");
+        return;
+      }
+      if (subModalCat.subcategories.some((sc) => sc.name.toLowerCase() === trimmed.toLowerCase())) {
+        toast.error("Subcategory already exists");
+        return;
+      }
+      const nextSubs = [
+        ...subModalCat.subcategories,
+        {
+          id: `SUB-${Date.now()}`,
+          name: trimmed,
+          categoryId: subModalCat.id,
+          status: "ACTIVE" as const,
+        },
+      ];
+      try {
+        const saved = await apiRegistry.categories.update(subModalCat.id, { subcategories: nextSubs });
+        usePosStore.setState((state) => ({
+          categories: state.categories.map((c) => (c.id === subModalCat.id ? { ...c, ...saved, subcategories: saved.subcategories ?? nextSubs } : c)),
+        }));
+        setSubModalCat((prev) => (prev ? { ...prev, subcategories: saved.subcategories ?? nextSubs } : prev));
+        setNewSubName("");
+        toast.success("Subcategory added");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to add subcategory");
+      }
+      return;
+    }
     const res = addSubcategory(subModalCat.id, newSubName);
     if (res.ok) {
       toast.success("Subcategory added");
@@ -301,7 +333,29 @@ export default function CategoriesPage() {
                         <Button
                           size="xs"
                           variant="outline"
-                          onClick={() => toggleSubcategoryStatus(liveSubCat.id, sc.id)}
+                          onClick={async () => {
+                            if (DATA_MODE === "api") {
+                              const nextSubs = liveSubCat.subcategories.map((item) =>
+                                item.id === sc.id
+                                  ? { ...item, status: item.status === "ACTIVE" ? ("INACTIVE" as const) : ("ACTIVE" as const) }
+                                  : item
+                              );
+                              try {
+                                const saved = await apiRegistry.categories.update(liveSubCat.id, { subcategories: nextSubs });
+                                usePosStore.setState((state) => ({
+                                  categories: state.categories.map((c) =>
+                                    c.id === liveSubCat.id ? { ...c, ...saved, subcategories: saved.subcategories ?? nextSubs } : c
+                                  ),
+                                }));
+                                setSubModalCat((prev) => (prev ? { ...prev, subcategories: saved.subcategories ?? nextSubs } : prev));
+                                toast.success("Subcategory status updated");
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : "Unable to update subcategory");
+                              }
+                              return;
+                            }
+                            toggleSubcategoryStatus(liveSubCat.id, sc.id);
+                          }}
                         >
                           {sc.status === "ACTIVE" ? "Deactivate" : "Activate"}
                         </Button>

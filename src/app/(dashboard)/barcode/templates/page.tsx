@@ -7,6 +7,8 @@ import { usePosStore } from "@/store/usePosStore";
 import { LABEL_TEMPLATES } from "@/constants";
 import { LabelTemplateSize } from "@/types";
 import { printerAdapter } from "@/services/hardware/printerAdapter";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { LabelSheetPreview } from "@/components/barcode/LabelSheetPreview";
@@ -24,9 +26,23 @@ export default function LabelTemplatesPage() {
 
   const sampleProduct = products[0];
 
+  const persistLabelSetting = async (patch: Partial<typeof settings>, successMsg?: string) => {
+    if (DATA_MODE === "api") {
+      try {
+        const updated = await apiRegistry.settings.update(patch);
+        usePosStore.setState((state) => ({ settings: { ...state.settings, ...updated } }));
+        if (successMsg) toast.success(successMsg);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to update label settings");
+      }
+      return;
+    }
+    updateSettings(patch);
+    if (successMsg) toast.success(successMsg);
+  };
+
   const handleSelectTemplate = (tmpl: LabelTemplateSize) => {
-    updateSettings({ defaultLabelSize: tmpl });
-    toast.success(`Default label template set to ${LABEL_TEMPLATES[tmpl].label}`);
+    void persistLabelSetting({ defaultLabelSize: tmpl }, `Default label template set to ${LABEL_TEMPLATES[tmpl].label}`);
   };
 
   const handleTestPrinter = async () => {
@@ -109,7 +125,7 @@ export default function LabelTemplatesPage() {
                 </div>
                 <Switch
                   checked={settings.labelShowStoreName}
-                  onCheckedChange={(v) => updateSettings({ labelShowStoreName: v })}
+                  onCheckedChange={(v) => void persistLabelSetting({ labelShowStoreName: v }, "Label setting updated")}
                 />
               </div>
 
@@ -120,7 +136,7 @@ export default function LabelTemplatesPage() {
                 </div>
                 <Switch
                   checked={settings.labelShowSku}
-                  onCheckedChange={(v) => updateSettings({ labelShowSku: v })}
+                  onCheckedChange={(v) => void persistLabelSetting({ labelShowSku: v }, "Label setting updated")}
                 />
               </div>
 

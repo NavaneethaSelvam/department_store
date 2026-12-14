@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import { usePosStore } from "@/store/usePosStore";
+import { DATA_MODE } from "@/services/api/client";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SIDEBAR_NAV } from "@/components/navigation/navConfig";
 
@@ -19,6 +20,7 @@ export function DashboardShell({
   const pathname = usePathname();
 
   const currentUserId = usePosStore((s) => s.currentUserId);
+  const authInitialized = usePosStore((s) => s.authInitialized);
 
   const currentRoleId = usePosStore(
     (s) => s.getCurrentUser()?.roleId ?? null
@@ -28,6 +30,7 @@ export function DashboardShell({
 
   const [sidebarOpen, setSidebarOpen] = React.useState(false);
   const [hydrated, setHydrated] = React.useState(false);
+  const ready = hydrated && (DATA_MODE !== "api" || authInitialized);
 
   React.useEffect(() => {
     setHydrated(true);
@@ -58,14 +61,14 @@ export function DashboardShell({
   }, [pathname]);
 
   React.useEffect(() => {
-    if (hydrated && !currentUserId) {
+    if (ready && !currentUserId) {
       router.replace("/login");
     }
-  }, [hydrated, currentUserId, router]);
+  }, [ready, currentUserId, router]);
 
   React.useEffect(() => {
     if (
-      hydrated &&
+      ready &&
       currentUserId &&
       requiredPermission &&
       !hasPermission(requiredPermission)
@@ -75,7 +78,7 @@ export function DashboardShell({
       );
     }
   }, [
-    hydrated,
+    ready,
     currentUserId,
     currentRoleId,
     hasPermission,
@@ -83,7 +86,7 @@ export function DashboardShell({
     router,
   ]);
 
-  if (!hydrated) {
+  if (!ready) {
     return (
       <div className="flex min-h-screen bg-background p-6">
         <div className="w-full space-y-4">

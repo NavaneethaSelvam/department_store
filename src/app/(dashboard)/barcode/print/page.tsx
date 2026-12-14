@@ -10,6 +10,8 @@ import { LABEL_TEMPLATES } from "@/constants";
 import { getSellableItems } from "@/utils/barcode";
 import { formatDateTime } from "@/utils/format";
 import { printerAdapter } from "@/services/hardware/printerAdapter";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { LabelSheetPreview } from "@/components/barcode/LabelSheetPreview";
@@ -90,6 +92,26 @@ function PrintLabelsContent() {
       return;
     }
     const totalLabels = itemsToPrint.reduce((sum, i) => sum + i.quantity, 0);
+    if (DATA_MODE === "api") {
+      try {
+        const createdJob = await apiRegistry.barcodes.recordPrintJob({
+          template,
+          printerName: settings.printerConfig.labelPrinterName,
+          totalLabels,
+          items: itemsToPrint,
+          isReprint,
+        });
+        usePosStore.setState((state) => ({
+          printJobs: [createdJob, ...state.printJobs],
+        }));
+        const result = await printerAdapter.printLabels(createdJob, settings);
+        if (result.ok) toast.success(result.message);
+        else toast.warning(result.message);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to record barcode print job");
+      }
+      return;
+    }
     const jobRes = recordBarcodePrintJob({
       template,
       printerName: settings.printerConfig.labelPrinterName,

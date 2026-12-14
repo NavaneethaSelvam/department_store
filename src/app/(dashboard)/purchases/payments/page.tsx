@@ -17,6 +17,8 @@ import { Modal } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 export default function SupplierPaymentsPage() {
   const suppliers = usePosStore((s) => s.suppliers);
@@ -55,8 +57,29 @@ export default function SupplierPaymentsPage() {
     setModalOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (DATA_MODE === "api") {
+      try {
+        const saved = await apiRegistry.suppliers.createPayment({
+          supplierId,
+          purchaseId: purchaseId || undefined,
+          amount,
+          method,
+          referenceNumber: refNo || undefined,
+          idempotencyKey: `SPAY-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        });
+        usePosStore.setState((state) => ({
+          supplierPayments: [saved, ...state.supplierPayments],
+        }));
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success("Supplier payment recorded");
+        setModalOpen(false);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to record payment");
+      }
+      return;
+    }
     const res = recordSupplierPayment({
       supplierId,
       purchaseId: purchaseId || undefined,

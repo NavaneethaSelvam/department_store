@@ -172,12 +172,12 @@ export default function FinancialReportsPage() {
           totalReturns: Number(apiFinancial.totalReturns ?? 0),
           netSales: Number(apiFinancial.netSales ?? 0),
           totalDiscounts: Number(apiFinancial.totalDiscounts ?? 0),
-          totalPurchases: null as number | null,
+          totalPurchases: Number(apiFinancial.totalPurchases ?? 0),
           totalExpenses: Number(apiFinancial.totalExpenses ?? 0),
           cogs: Number(apiFinancial.cogs ?? 0),
           grossProfitEstimate: Number(apiFinancial.grossProfitEstimate ?? 0),
           netOperatingProfit: Number(apiFinancial.netOperatingProfit ?? 0),
-          outstandingSupplierPayables: null as number | null,
+          outstandingSupplierPayables: Number(apiFinancial.outstandingSupplierPayables ?? 0),
           customerCreditReceivables: Number(apiFinancial.customerCreditOutstanding ?? 0),
           paymentRows: Array.isArray(apiFinancial.paymentRows)
             ? (apiFinancial.paymentRows as Array<Record<string, unknown>>).map((p) => ({

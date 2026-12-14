@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { usePosStore } from "@/store/usePosStore";
+import { apiRegistry } from "@/services/api/endpoints";
 import { DATA_MODE } from "@/services/api/client";
 
 interface ConfirmDialogProps {
@@ -79,6 +80,7 @@ export function ManagerAuthModal({
   const [pin, setPin] = React.useState("");
   const [reason, setReason] = React.useState("");
   const [error, setError] = React.useState("");
+  const [submitting, setSubmitting] = React.useState(false);
 
   const isAlreadyAdminOrManager =
     currentUser?.roleId === "SUPER_ADMIN" || currentUser?.roleId === "STORE_MANAGER";
@@ -88,10 +90,11 @@ export function ManagerAuthModal({
       setPin("");
       setReason("");
       setError("");
+      setSubmitting(false);
     }
   }, [open]);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (requireReason && reason.trim().length < 3) {
       setError("Please enter a valid authorization reason");
@@ -105,7 +108,20 @@ export function ManagerAuthModal({
     }
 
     if (DATA_MODE === "api") {
-      setError("This operation requires a signed-in Store Manager or Super Admin account.");
+      if (!pin.trim()) {
+        setError("Enter Supervisor PIN or sign in as a Store Manager / Super Admin.");
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await apiRegistry.auth.verifyPin(pin.trim());
+        onAuthorized(res.authorizer.name, reason.trim() || "PIN Authorized");
+        onClose();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Invalid authorization PIN");
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
 
@@ -141,32 +157,27 @@ export function ManagerAuthModal({
           </div>
         )}
 
-        {!isAlreadyAdminOrManager && DATA_MODE !== "api" && (
+        {!isAlreadyAdminOrManager && (
           <div className="space-y-1.5">
-            <Label requiredMark>Owner / Manager 4-Digit PIN</Label>
+            <Label requiredMark>Owner / Manager Authorization PIN</Label>
             <Input
               type="password"
-              maxLength={4}
+              maxLength={8}
               value={pin}
               onChange={(e) => setPin(e.target.value)}
-              placeholder="Enter PIN (Owner: 1234, Manager: 5678)"
+              placeholder={DATA_MODE === "api" ? "Enter configured supervisor PIN" : "Enter PIN (Owner: 1234, Manager: 5678)"}
             />
           </div>
-        )}
-        {!isAlreadyAdminOrManager && DATA_MODE === "api" && (
-          <p className="text-sm font-medium text-amber-700 dark:text-amber-300">
-            Backend authorization requires signing in as a Store Manager or Super Admin.
-          </p>
         )}
 
         {error && <p className="text-sm font-medium text-destructive">{error}</p>}
 
         <div className="flex justify-end gap-2 pt-2">
-          <Button type="button" variant="outline" size="sm" onClick={onClose}>
+          <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={submitting}>
             Cancel
           </Button>
-          <Button type="submit" size="sm">
-            Authorize & Proceed
+          <Button type="submit" size="sm" disabled={submitting}>
+            {submitting ? "Verifying..." : "Authorize & Proceed"}
           </Button>
         </div>
       </form>

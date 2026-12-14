@@ -19,6 +19,8 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 type AdjForm = z.infer<typeof stockAdjustmentSchema>;
 
@@ -58,7 +60,33 @@ export default function StockAdjustmentsPage() {
     [stockMovements]
   );
 
-  const onSubmit = (values: AdjForm) => {
+  const onSubmit = async (values: AdjForm) => {
+    if (DATA_MODE === "api") {
+      const typeMap = {
+        ADD: "INCREASE",
+        REDUCE: "DECREASE",
+        DAMAGED: "DAMAGED",
+        EXPIRED: "EXPIRED",
+      } as const;
+      try {
+        const res = await apiRegistry.inventory.adjust({
+          sellableKey: values.sellableKey,
+          type: typeMap[values.adjustmentType],
+          quantity: Number(values.quantity),
+          reason: values.reason.trim(),
+          idempotencyKey: `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        });
+        usePosStore.setState((state) => ({
+          stockMovements: [res.movement, ...state.stockMovements],
+        }));
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success("Stock adjustment recorded and audit logged");
+        reset({ ...values, quantity: 1, reason: "" });
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to adjust stock");
+      }
+      return;
+    }
     const res = adjustStock(values);
     if (res.ok) {
       toast.success("Stock adjustment recorded and audit logged");

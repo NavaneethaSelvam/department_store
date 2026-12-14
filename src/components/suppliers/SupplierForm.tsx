@@ -60,10 +60,28 @@ export function SupplierForm({
   const onSubmit = async (values: SupplierValues) => {
     if (DATA_MODE === "api") {
       try {
+        const payload = {
+          ...values,
+          email: values.email?.trim() || undefined,
+          gstin: values.gstin?.trim() || undefined,
+          address: values.address?.trim() || undefined,
+        };
         const saved = initialSupplier
-          ? await apiRegistry.suppliers.update(initialSupplier.id, values)
-          : await apiRegistry.suppliers.create(values);
-        const mapped = { id: saved.id, name: saved.name, contactPerson: (saved as any).contact_person ?? "", mobile: saved.mobile, email: saved.email ?? undefined, address: saved.address ?? "", gstin: saved.gstin ?? undefined, openingBalance: Number((saved as any).opening_balance ?? 0), outstandingBalance: Number((saved as any).outstanding_balance ?? 0), status: saved.status, createdAt: (saved as any).created_at ?? new Date().toISOString() };
+          ? await apiRegistry.suppliers.update(initialSupplier.id, payload)
+          : await apiRegistry.suppliers.create(payload);
+        const mapped: Supplier = {
+          id: saved.id,
+          name: saved.name,
+          contactPerson: saved.contactPerson ?? (saved as any).contact_person ?? "",
+          mobile: saved.mobile,
+          email: saved.email ?? undefined,
+          address: saved.address ?? "",
+          gstin: saved.gstin ?? undefined,
+          openingBalance: Number(saved.openingBalance ?? (saved as any).opening_balance ?? 0),
+          outstandingBalance: Number(saved.outstandingBalance ?? (saved as any).outstanding_balance ?? 0),
+          status: saved.status,
+          createdAt: saved.createdAt ?? (saved as any).created_at ?? new Date().toISOString(),
+        };
         usePosStore.setState((state) => ({ suppliers: initialSupplier ? state.suppliers.map((item) => item.id === mapped.id ? mapped : item) : [...state.suppliers, mapped] }));
         toast.success(initialSupplier ? "Supplier updated" : "Supplier registered");
         onSuccess(mapped);

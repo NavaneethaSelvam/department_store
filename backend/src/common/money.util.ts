@@ -95,3 +95,26 @@ export function extractFirstRow<T = Record<string, any>>(result: unknown): T | n
   }
   return first as T;
 }
+
+/**
+ * Normalizes legacy `<productId>` / `<productId>__<variantId>` and canonical `PRODUCT:<id>` / `VARIANT:<id>` keys
+ * into the canonical `inventory_stock.sellable_key` format.
+ */
+export function resolveCanonicalSellableKey(
+  rawKey: string,
+  productId?: string | null,
+  variantId?: string | null,
+): string {
+  const key = rawKey.trim();
+  if (key.startsWith('VARIANT:') || key.startsWith('PRODUCT:')) {
+    return key;
+  }
+  if (key.includes('__')) {
+    const [, vId] = key.split('__');
+    if (vId) return `VARIANT:${vId}`;
+  }
+  if (variantId) return `VARIANT:${variantId}`;
+  if (key.startsWith('VAR-')) return `VARIANT:${key}`;
+  if (productId) return `PRODUCT:${productId}`;
+  return `PRODUCT:${key}`;
+}

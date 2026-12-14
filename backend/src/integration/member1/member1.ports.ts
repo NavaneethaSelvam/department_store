@@ -60,6 +60,7 @@ export interface InventoryPort {
     invoiceNumber: string;
     items: Array<{ sellableKey: string; productId: string; variantId?: string | null; quantity: number }>;
     userId: string;
+    manager?: unknown;
   }): Promise<InventoryMutationResult>;
   restoreCancelledSaleStock(params: {
     saleId: string;
@@ -67,6 +68,7 @@ export interface InventoryPort {
     items: Array<{ sellableKey: string; productId: string; variantId?: string | null; quantity: number }>;
     userId: string;
     reason: string;
+    manager?: unknown;
   }): Promise<InventoryMutationResult>;
   processReturnStock(params: {
     returnId: string;
@@ -79,6 +81,7 @@ export interface InventoryPort {
       condition: 'SELLABLE' | 'DAMAGED';
     }>;
     userId: string;
+    manager?: unknown;
   }): Promise<InventoryMutationResult>;
   getDashboardInventorySummary(): Promise<DashboardInventorySummary>;
 }

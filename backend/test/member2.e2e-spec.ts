@@ -9,6 +9,7 @@ import { CreateUsersForAuthentication1710000000000 } from '../src/database/migra
 import { CreateCustomers1710000001000 } from '../src/database/migrations/1710000001000-CreateCustomers';
 import { CreateMember2CoreTables1710000002000 } from '../src/database/migrations/1710000002000-CreateMember2CoreTables';
 import { CreateCatalogPurchasesInventory1710000003000 } from '../src/database/migrations/1710000003000-CreateCatalogPurchasesInventory';
+import { AddUsersPinRolesAndBarcodeJobs1710000004000 } from '../src/database/migrations/1710000004000-AddUsersPinRolesAndBarcodeJobs';
 import { PasswordService } from '../src/auth/password.service';
 import {
   INVENTORY_PORT,
@@ -145,6 +146,7 @@ async function resetAndMigrateTestDatabase(): Promise<DataSource> {
       CreateCustomers1710000001000,
       CreateMember2CoreTables1710000002000,
       CreateCatalogPurchasesInventory1710000003000,
+      AddUsersPinRolesAndBarcodeJobs1710000004000,
     ],
     logging: false,
   });

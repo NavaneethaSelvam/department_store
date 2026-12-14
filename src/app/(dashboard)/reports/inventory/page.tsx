@@ -5,7 +5,7 @@ import { ColumnDef } from "@tanstack/react-table";
 import { Boxes, Download, FileText, Printer } from "lucide-react";
 import { toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
-import { SellableItem } from "@/types";
+import { SellableItem, StockMovement } from "@/types";
 import { getSellableItems } from "@/utils/barcode";
 import { formatCurrency, formatDateTime, round2 } from "@/utils/format";
 import { exportTableToPdf, exportToExcel } from "@/utils/export";
@@ -16,6 +16,8 @@ import { StatCard } from "@/components/shared/StatCard";
 import { TabsBar } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 export default function InventoryReportsPage() {
   const products = usePosStore((s) => s.products);
@@ -24,9 +26,80 @@ export default function InventoryReportsPage() {
   const cur = settings.currencySymbol;
 
   const [tab, setTab] = React.useState("current");
+  const [apiStock, setApiStock] = React.useState<SellableItem[] | null>(null);
+  const [apiMovements, setApiMovements] = React.useState<StockMovement[] | null>(null);
+  const [apiSummary, setApiSummary] = React.useState<Record<string, number> | null>(null);
+
+  React.useEffect(() => {
+    if (DATA_MODE !== "api") return;
+    let cancelled = false;
+    const effectiveTab = tab === "valuation" ? "current" : tab;
+    apiRegistry.reports
+      .inventory({ tab: effectiveTab, limit: 500 })
+      .then((res) => {
+        if (cancelled) return;
+        setApiSummary((res.summary as Record<string, number>) ?? null);
+        if (effectiveTab === "movements") {
+          setApiMovements(
+            (res.items || []).map((r: Record<string, any>) => ({
+              id: String(r.id),
+              productId: String(r.productId ?? ""),
+              variantId: undefined,
+              sellableKey: String(r.sellableKey ?? ""),
+              productName: String(r.productName ?? ""),
+              sku: String(r.sku ?? ""),
+              movementType: String(r.movementType ?? "MANUAL_ADJUSTMENT") as StockMovement["movementType"],
+              previousStock: Number(r.previousStock ?? 0),
+              addedQty: Number(r.addedQty ?? 0),
+              reducedQty: Number(r.reducedQty ?? 0),
+              currentStock: Number(r.currentStock ?? 0),
+              reference: String(r.reference ?? ""),
+              reason: r.reason ? String(r.reason) : undefined,
+              userId: "",
+              userName: String(r.userName ?? ""),
+              createdAt: String(r.createdAt ?? ""),
+            }))
+          );
+        } else {
+          setApiStock(
+            (res.items || []).map((r: Record<string, any>) => ({
+              key: String(r.sellableKey ?? ""),
+              productId: String(r.productId ?? ""),
+              variantId: r.variantId ? String(r.variantId) : undefined,
+              name: String(r.productName ?? ""),
+              categoryId: "",
+              brandId: "",
+              hsnCode: "",
+              sku: String(r.sku ?? ""),
+              barcode: String(r.barcode ?? ""),
+              barcodeType: "CODE128",
+              purchasePrice: Number(r.purchasePrice ?? 0),
+              sellingPrice: Number(r.sellingPrice ?? 0),
+              mrp: Number(r.sellingPrice ?? 0),
+              gstRate: 0,
+              unit: String(r.unit ?? "PCS"),
+              currentStock: Number(r.currentStock ?? 0),
+              damagedStock: Number(r.damagedStock ?? 0),
+              expiredStock: Number(r.expiredStock ?? 0),
+              minStock: Number(r.minStock ?? 0),
+              status: "ACTIVE",
+              expiryTracking: false,
+            }))
+          );
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) toast.error(err instanceof Error ? err.message : "Unable to load inventory report");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab]);
+
   const sellables = React.useMemo(() => getSellableItems(products), [products]);
 
   const filteredItems = React.useMemo(() => {
+    if (DATA_MODE === "api" && apiStock) return apiStock;
     if (tab === "low") {
       return sellables.filter((s) => s.currentStock > 0 && s.currentStock <= s.minStock);
     }
@@ -37,14 +110,16 @@ export default function InventoryReportsPage() {
       return sellables.filter((s) => s.damagedStock > 0);
     }
     return sellables;
-  }, [sellables, tab]);
+  }, [apiStock, sellables, tab]);
 
-  const totalCostValuation = round2(
-    sellables.reduce((s, i) => s + i.currentStock * i.purchasePrice, 0)
-  );
-  const totalRetailValuation = round2(
-    sellables.reduce((s, i) => s + i.currentStock * i.sellingPrice, 0)
-  );
+  const totalCostValuation =
+    DATA_MODE === "api" && apiSummary
+      ? Number(apiSummary.stockValueCost ?? 0)
+      : round2(sellables.reduce((s, i) => s + i.currentStock * i.purchasePrice, 0));
+  const totalRetailValuation =
+    DATA_MODE === "api" && apiSummary
+      ? Number(apiSummary.stockValueSelling ?? 0)
+      : round2(sellables.reduce((s, i) => s + i.currentStock * i.sellingPrice, 0));
 
   const columns: ColumnDef<SellableItem>[] = [
     {
@@ -228,7 +303,7 @@ export default function InventoryReportsPage() {
               { accessorKey: "reference", header: "Reference" },
               { accessorKey: "userName", header: "User" },
             ]}
-            data={stockMovements}
+            data={DATA_MODE === "api" && apiMovements ? apiMovements : stockMovements}
             searchPlaceholder="Search movements..."
           />
         ) : (

@@ -14,6 +14,8 @@ import { DataTable } from "@/components/shared/DataTable";
 import { TabsBar } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 interface PurchaseAggRow {
   label: string;
@@ -33,8 +35,79 @@ export default function PurchaseReportsPage() {
   const [tab, setTab] = React.useState("daily");
   const [fromDate, setFromDate] = React.useState("");
   const [toDate, setToDate] = React.useState("");
+  const [apiRows, setApiRows] = React.useState<PurchaseAggRow[] | null>(null);
+  const [apiError, setApiError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (DATA_MODE !== "api") return;
+    let cancelled = false;
+    setApiError(null);
+    apiRegistry.reports
+      .purchases({
+        tab,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        limit: 200,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const mapped: PurchaseAggRow[] = (res.items || []).map((r: Record<string, any>) => {
+          if (tab === "monthly") {
+            return {
+              label: String(r.month ?? ""),
+              qtyOrCount: Number(r.purchaseCount ?? 0),
+              discount: 0,
+              gst: Number(r.gstTotal ?? 0),
+              total: Number(r.totalAmount ?? 0),
+              paid: Number(r.paidAmount ?? 0),
+            };
+          }
+          if (tab === "supplier") {
+            return {
+              label: String(r.supplierName ?? ""),
+              secondary: r.mobile ? String(r.mobile) : undefined,
+              qtyOrCount: Number(r.purchaseCount ?? 0),
+              discount: 0,
+              gst: 0,
+              total: Number(r.totalAmount ?? 0),
+              paid: Number(r.paidAmount ?? 0),
+            };
+          }
+          if (tab === "product") {
+            return {
+              label: String(r.productName ?? ""),
+              secondary: r.sku ? String(r.sku) : undefined,
+              qtyOrCount: Number(r.totalQty ?? 0),
+              discount: 0,
+              gst: 0,
+              total: Number(r.totalCost ?? 0),
+              paid: Number(r.totalCost ?? 0),
+            };
+          }
+          return {
+            label: `${String(r.purchaseDate ?? "")} · ${String(r.purchaseNumber ?? "")}`,
+            secondary: String(r.supplierName ?? ""),
+            qtyOrCount: 1,
+            discount: 0,
+            gst: Number(r.gstTotal ?? 0),
+            total: Number(r.grandTotal ?? 0),
+            paid: Number(r.paidAmount ?? 0),
+          };
+        });
+        setApiRows(mapped);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setApiError(err instanceof Error ? err.message : "Unable to load purchase report");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, fromDate, toDate]);
 
   const received = React.useMemo(() => {
+    if (DATA_MODE === "api") return [];
     return purchases.filter((po) => {
       if (po.status !== "RECEIVED") return false;
       if (fromDate && po.purchaseDate < fromDate) return false;
@@ -44,6 +117,7 @@ export default function PurchaseReportsPage() {
   }, [purchases, fromDate, toDate]);
 
   const rows: PurchaseAggRow[] = React.useMemo(() => {
+    if (DATA_MODE === "api") return apiRows ?? [];
     const map: Record<string, PurchaseAggRow> = {};
     const add = (
       key: string,
@@ -94,7 +168,7 @@ export default function PurchaseReportsPage() {
       }
     }
     return Object.values(map);
-  }, [received, tab]);
+  }, [apiRows, received, tab]);
 
   const columns: ColumnDef<PurchaseAggRow>[] = [
     {
@@ -222,6 +296,12 @@ export default function PurchaseReportsPage() {
             { id: "product", label: "Product-Wise History" },
           ]}
         />
+
+        {apiError && (
+          <div className="rounded-lg border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+            {apiError}
+          </div>
+        )}
 
         <DataTable columns={columns} data={rows} searchPlaceholder="Filter purchase report..." />
       </div>

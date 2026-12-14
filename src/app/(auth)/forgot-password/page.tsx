@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DATA_MODE } from "@/services/api/client";
 
 type ForgotValues = z.infer<typeof forgotPasswordSchema>;
 
@@ -32,11 +33,26 @@ export default function ForgotPasswordPage() {
         <CardHeader>
           <CardTitle>Forgot Password</CardTitle>
           <CardDescription>
-            Enter your registered staff email address to receive a password reset token.
+            {DATA_MODE === "api"
+              ? "Self-service email password reset requires an external SMTP gateway."
+              : "Enter your registered staff email address to receive a password reset token."}
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {sentTo ? (
+          {DATA_MODE === "api" ? (
+            <div className="space-y-4 text-sm text-muted-foreground">
+              <p>
+                Password resets in live production mode are managed securely by your store{" "}
+                <strong className="text-foreground">Super Admin</strong> under{" "}
+                <strong className="text-foreground">Users &amp; Roles</strong>. Please contact an administrator to reset your account password.
+              </p>
+              <Link href="/login" className="block">
+                <Button size="lg" className="w-full">
+                  Return to Sign In
+                </Button>
+              </Link>
+            </div>
+          ) : sentTo ? (
             <div className="space-y-4 text-center">
               <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-600" />
               <div className="space-y-1.5">

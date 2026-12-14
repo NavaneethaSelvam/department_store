@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from './auth.service';
-import { LoginDto } from './dto/login.dto';
+import { LoginDto, UpdateProfileDto, VerifyPinDto } from './dto/login.dto';
 import { JwtPayload } from './auth.types';
 import { Public } from './public.decorator';
 
@@ -24,5 +24,18 @@ export class AuthController {
   @Get('me')
   async me(@Req() request: Request & { user: JwtPayload }) {
     return { success: true, data: await this.auth.me(request.user) };
+  }
+
+  @Patch('profile')
+  async updateProfile(
+    @Body() dto: UpdateProfileDto,
+    @Req() request: Request & { user: JwtPayload },
+  ) {
+    return { success: true, data: await this.auth.updateProfile(request.user, dto) };
+  }
+
+  @Post('verify-pin')
+  async verifyPin(@Body() dto: VerifyPinDto) {
+    return { success: true, data: await this.auth.verifySupervisorPin(dto.pin) };
   }
 }

@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DATA_MODE } from "@/services/api/client";
 
 type ResetValues = z.infer<typeof resetPasswordSchema>;
 
@@ -23,10 +24,14 @@ export default function ResetPasswordPage() {
     formState: { errors },
   } = useForm<ResetValues>({
     resolver: zodResolver(resetPasswordSchema),
-    defaultValues: { token: "POS-2026" },
+    defaultValues: { token: DATA_MODE === "mock" ? "POS-2026" : "" },
   });
 
   const onSubmit = () => {
+    if (DATA_MODE === "api") {
+      toast.error("Self-service token password reset is disabled in production mode. Ask a Super Admin to update your password in User Management.");
+      return;
+    }
     toast.success("Password updated (mock mode). You can now sign in.");
     router.push("/login");
   };

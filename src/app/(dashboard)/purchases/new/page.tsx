@@ -27,6 +27,8 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Modal } from "@/components/ui/dialog";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 import {
   Table,
   TableBody,
@@ -122,7 +124,7 @@ export default function PurchaseEntryPage() {
     return { subtotal, discountTotal, gstTotal, grandTotal };
   }, [lines]);
 
-  const handleSavePurchase = (status: "DRAFT" | "RECEIVED") => {
+  const handleSavePurchase = async (status: "DRAFT" | "RECEIVED") => {
     if (isSubmitting) return;
     if (!supplierId) {
       toast.error("Select a supplier");
@@ -139,6 +141,49 @@ export default function PurchaseEntryPage() {
 
     setIsSubmitting(true);
     const idempotencyKey = `PO-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    if (DATA_MODE === "api") {
+      try {
+        const created = await apiRegistry.purchases.create({
+          supplierId,
+          supplierInvoiceNumber: supplierInvoiceNumber.trim(),
+          purchaseDate,
+          status,
+          paidAmount,
+          notes: notes || undefined,
+          idempotencyKey,
+          items: lines.map((l) => {
+            const found = sellables.find((s) => s.key === l.sellableKey);
+            return {
+              sellableKey: l.sellableKey,
+              productId: found?.productId,
+              variantId: found?.variantId,
+              quantity: l.quantity,
+              purchasePrice: l.purchasePrice,
+              gstRate: l.gstRate,
+              discountAmount: l.discountAmount,
+            };
+          }),
+        });
+        usePosStore.setState((state) => ({
+          purchases: [created, ...state.purchases],
+        }));
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        if (status === "RECEIVED") {
+          toast.success(`Purchase ${created.purchaseNumber} received & stock updated!`);
+          setCompletedPo(created);
+        } else {
+          toast.success(`Saved draft purchase ${created.purchaseNumber}`);
+          router.push("/purchases");
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to save purchase");
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     const res = savePurchase({
       supplierId,
       supplierInvoiceNumber,
@@ -165,10 +210,37 @@ export default function PurchaseEntryPage() {
     }
   };
 
-  const handleQuickSupplier = (e: React.FormEvent) => {
+  const handleQuickSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
     if (supName.trim().length < 2 || !/^[0-9]{10}$/.test(supMobile.trim())) {
       toast.error("Enter valid supplier name and 10-digit mobile");
+      return;
+    }
+    if (DATA_MODE === "api") {
+      try {
+        const saved = await apiRegistry.suppliers.create({
+          name: supName.trim(),
+          contactPerson: supContact.trim() || supName.trim(),
+          mobile: supMobile.trim(),
+          address: supAddress.trim() || "Local Market",
+          gstin: supGstin.trim() || undefined,
+          openingBalance: 0,
+          status: "ACTIVE",
+        });
+        usePosStore.setState((state) => ({
+          suppliers: [...state.suppliers, saved],
+        }));
+        setSupplierId(saved.id);
+        toast.success(`Added supplier ${saved.name}`);
+        setNewSupplierOpen(false);
+        setSupName("");
+        setSupContact("");
+        setSupMobile("");
+        setSupAddress("");
+        setSupGstin("");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to add supplier");
+      }
       return;
     }
     const res = saveSupplier({

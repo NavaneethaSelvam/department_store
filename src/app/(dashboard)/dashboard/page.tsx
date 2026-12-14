@@ -386,12 +386,12 @@ export default function DashboardPage() {
         />
         {isApi ? (
           <StatCard
-            title="Net Sales (Range)"
-            value={formatCurrency(apiSummary?.netSales ?? 0, cur)}
-            subtitle={`${apiSummary?.totalInvoicesInRange ?? 0} invoice(s) in range`}
+            title="Total Purchases"
+            value={formatCurrency(apiSummary?.purchaseSummary?.totalPurchases ?? 0, cur)}
+            subtitle={`${apiSummary?.purchaseSummary?.purchaseCount ?? 0} receipt(s) · Payables: ${formatCurrency(apiSummary?.purchaseSummary?.outstandingSupplierPayables ?? 0, cur)}`}
             icon={<ShoppingBag className="h-5 w-5" />}
             tone="blue"
-            href="/reports/sales"
+            href="/purchases"
           />
         ) : (
           <StatCard

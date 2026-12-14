@@ -115,6 +115,13 @@ export interface DashboardSummaryResponse {
   totalExpenses: number;
   grossSalesInRange: number;
   netSales: number;
+  purchaseSummary?: {
+    available: boolean;
+    todaysPurchases: number;
+    totalPurchases: number;
+    purchaseCount: number;
+    outstandingSupplierPayables: number;
+  };
   topSellingProducts: Array<{
     sellableKey: string;
     name: string;
@@ -180,6 +187,14 @@ export const apiRegistry = {
       }),
     logout: () => requestApi<void>({ method: "POST", url: "/auth/logout" }),
     me: () => requestApi<User>({ method: "GET", url: "/auth/me" }),
+    updateProfile: (payload: { name?: string; mobile?: string; currentPassword?: string; newPassword?: string; pinCode?: string }) =>
+      requestApi<User>({ method: "PATCH", url: "/auth/profile", data: payload }),
+    verifyPin: (pin: string) =>
+      requestApi<{ authorized: boolean; authorizer: { id: string; name: string; roleId: string } }>({
+        method: "POST",
+        url: "/auth/verify-pin",
+        data: { pin },
+      }),
     forgotPassword: (email: string) =>
       requestApi<{ message: string }>({
         method: "POST",
@@ -194,18 +209,34 @@ export const apiRegistry = {
       }),
   },
 
-  // Member 1 placeholders (not yet implemented in backend)
   products: {
-    list: (params?: { search?: string; categoryId?: string; brandId?: string; status?: string }) =>
+    list: (params?: { search?: string; categoryId?: string; brandId?: string; status?: string; page?: number; limit?: number }) =>
       requestApi<PaginatedResult<Product>>({ method: "GET", url: "/products", params }),
-    create: (payload: Partial<Product>) =>
+    create: (payload: Record<string, unknown>) =>
       requestApi<Product>({ method: "POST", url: "/products", data: payload }),
-    update: (id: string, payload: Partial<Product>) =>
+    update: (id: string, payload: Record<string, unknown>) =>
       requestApi<Product>({ method: "PATCH", url: `/products/${id}`, data: payload }),
+    setStatus: (id: string, status: "ACTIVE" | "INACTIVE") =>
+      requestApi<Product>({ method: "PATCH", url: `/products/${id}/status`, data: { status } }),
+    bulkPrices: (payload: {
+      updates: Array<{ productId: string; variantId?: string; purchasePrice?: number; sellingPrice?: number; mrp?: number }>;
+    }) =>
+      requestApi<{ updatedCount: number }>({
+        method: "POST",
+        url: "/products/bulk-prices",
+        data: payload,
+      }),
+    import: (rows: Array<Record<string, unknown>>) =>
+      requestApi<{ importedCount: number; products: Product[] }>({
+        method: "POST",
+        url: "/products/import",
+        data: { rows },
+      }),
   },
 
   categories: {
-    list: () => requestApi<Category[]>({ method: "GET", url: "/categories" }),
+    list: (params?: { search?: string; status?: string }) =>
+      requestApi<Category[]>({ method: "GET", url: "/categories", params }),
     create: (payload: Partial<Category>) =>
       requestApi<Category>({ method: "POST", url: "/categories", data: payload }),
     update: (id: string, payload: Partial<Category>) =>
@@ -213,7 +244,8 @@ export const apiRegistry = {
   },
 
   brands: {
-    list: () => requestApi<Brand[]>({ method: "GET", url: "/brands" }),
+    list: (params?: { search?: string; status?: string }) =>
+      requestApi<Brand[]>({ method: "GET", url: "/brands", params }),
     create: (payload: Partial<Brand>) =>
       requestApi<Brand>({ method: "POST", url: "/brands", data: payload }),
     update: (id: string, payload: Partial<Brand>) =>
@@ -221,37 +253,103 @@ export const apiRegistry = {
   },
 
   variants: {
-    list: (productId?: string) => requestApi<ProductVariant[]>({ method: "GET", url: "/products/variants", params: productId ? { productId } : undefined }),
-    create: (payload: Record<string, unknown>) => requestApi<ProductVariant>({ method: "POST", url: "/products/variants", data: payload }),
+    list: (productId?: string) =>
+      requestApi<Array<ProductVariant & { productName?: string }>>({
+        method: "GET",
+        url: "/products/variants",
+        params: productId ? { productId } : undefined,
+      }),
+    create: (payload: Record<string, unknown>) =>
+      requestApi<ProductVariant>({ method: "POST", url: "/products/variants", data: payload }),
   },
 
   barcodes: {
     lookup: (barcode: string) =>
-      requestApi<Product>({ method: "GET", url: `/barcodes/lookup/${encodeURIComponent(barcode)}` }),
-    recordPrintJob: (payload: BarcodePrintJob) =>
+      requestApi<PosCatalogItem>({ method: "GET", url: `/barcodes/lookup/${encodeURIComponent(barcode)}` }),
+    assign: (payload: { productId: string; variantId?: string; barcode?: string; barcodeType?: "CODE128" | "EAN13" | "EAN8"; isRegeneration?: boolean }) =>
+      requestApi<{ productId: string; variantId?: string; barcode: string; barcodeType: string }>({
+        method: "POST",
+        url: "/barcodes/assign",
+        data: payload,
+      }),
+    bulkGenerate: (sellableKeys: string[]) =>
+      requestApi<{ updatedCount: number; results: Array<{ sellableKey: string; barcode: string }> }>({
+        method: "POST",
+        url: "/barcodes/bulk-generate",
+        data: { sellableKeys },
+      }),
+    listPrintJobs: () =>
+      requestApi<BarcodePrintJob[]>({ method: "GET", url: "/barcodes/print-jobs" }),
+    recordPrintJob: (payload: Omit<BarcodePrintJob, "id" | "printedBy" | "printedAt">) =>
       requestApi<BarcodePrintJob>({ method: "POST", url: "/barcodes/print-jobs", data: payload }),
   },
 
   purchases: {
-    list: (params?: { page?: number; limit?: number }) => requestApi<PurchaseOrder[]>({ method: "GET", url: "/purchases", params }),
-    create: (payload: Partial<PurchaseOrder>) =>
+    list: (params?: {
+      supplierId?: string;
+      status?: string;
+      fromDate?: string;
+      toDate?: string;
+      productId?: string;
+      search?: string;
+      page?: number;
+      limit?: number;
+    }) => requestApi<PaginatedResult<PurchaseOrder>>({ method: "GET", url: "/purchases", params }),
+    get: (id: string) => requestApi<PurchaseOrder>({ method: "GET", url: `/purchases/${id}` }),
+    create: (payload: Record<string, unknown>) =>
       requestApi<PurchaseOrder>({ method: "POST", url: "/purchases", data: payload }),
     receive: (id: string) => requestApi<PurchaseOrder>({ method: "POST", url: `/purchases/${id}/receive` }),
     cancel: (id: string) => requestApi<PurchaseOrder>({ method: "POST", url: `/purchases/${id}/cancel` }),
-    payments: (payload: Record<string, unknown>) => requestApi<SupplierPayment>({ method: "POST", url: "/suppliers/payments", data: payload }),
+    payments: (payload: Record<string, unknown>) =>
+      requestApi<SupplierPayment>({ method: "POST", url: "/suppliers/payments", data: payload }),
   },
 
   inventory: {
-    list: (params?: Record<string, unknown>) => requestApi<PaginatedResult<StockMovement>>({ method: "GET", url: "/inventory", params }),
-    movements: (params?: Record<string, unknown>) => requestApi<StockMovement[]>({ method: "GET", url: "/inventory/movements", params }),
-    adjust: (payload: Record<string, unknown>) =>
-      requestApi<StockMovement>({ method: "POST", url: "/inventory/adjust", data: payload }),
+    list: (params?: { search?: string; mode?: string; lowStock?: string; outOfStock?: string; sellableKey?: string; page?: number; limit?: number }) =>
+      requestApi<PaginatedResult<Record<string, unknown>>>({ method: "GET", url: "/inventory", params }),
+    movements: (params?: { sellableKey?: string; movementType?: string; search?: string; fromDate?: string; toDate?: string; page?: number; limit?: number }) =>
+      requestApi<PaginatedResult<StockMovement>>({ method: "GET", url: "/inventory/movements", params }),
+    adjust: (payload: {
+      sellableKey: string;
+      type: "INCREASE" | "DECREASE" | "DAMAGED" | "EXPIRED";
+      quantity: number;
+      reason: string;
+      reference?: string;
+      idempotencyKey?: string;
+    }) =>
+      requestApi<{ sellableKey: string; movement: StockMovement; currentStock: number; damagedStock: number; expiredStock: number }>({
+        method: "POST",
+        url: "/inventory/adjust",
+        data: payload,
+      }),
   },
 
   suppliers: {
-    list: (params?: { search?: string }) => requestApi<Supplier[]>({ method: "GET", url: "/suppliers", params }),
+    list: (params?: { search?: string; status?: string }) =>
+      requestApi<Supplier[]>({ method: "GET", url: "/suppliers", params }),
+    get: (id: string) => requestApi<Supplier>({ method: "GET", url: `/suppliers/${id}` }),
+    history: (id: string) =>
+      requestApi<{ supplier: Supplier; purchases: PurchaseOrder[]; payments: SupplierPayment[] }>({
+        method: "GET",
+        url: `/suppliers/${id}/history`,
+      }),
     create: (payload: Partial<Supplier>) => requestApi<Supplier>({ method: "POST", url: "/suppliers", data: payload }),
-    update: (id: string, payload: Partial<Supplier>) => requestApi<Supplier>({ method: "PATCH", url: `/suppliers/${id}`, data: payload }),
+    update: (id: string, payload: Partial<Supplier>) =>
+      requestApi<Supplier>({ method: "PATCH", url: `/suppliers/${id}`, data: payload }),
+    setStatus: (id: string, status: "ACTIVE" | "INACTIVE") =>
+      requestApi<Supplier>({ method: "PATCH", url: `/suppliers/${id}/status`, data: { status } }),
+    listAllPayments: () =>
+      requestApi<SupplierPayment[]>({ method: "GET", url: "/suppliers/payments/all" }),
+    listPayments: (id: string) =>
+      requestApi<SupplierPayment[]>({ method: "GET", url: `/suppliers/${id}/payments` }),
+    createPayment: (payload: {
+      supplierId: string;
+      purchaseId?: string;
+      amount: number;
+      method: string;
+      referenceNumber?: string;
+      idempotencyKey?: string;
+    }) => requestApi<SupplierPayment>({ method: "POST", url: "/suppliers/payments", data: payload }),
   },
 
   // Member 2 modules (live NestJS + PostgreSQL backend)
@@ -571,12 +669,50 @@ export const apiRegistry = {
       requestApi<Record<string, unknown>>({ method: "GET", url: "/reports/financial", params }),
     gst: (params?: { fromDate?: string; toDate?: string }) =>
       requestApi<GstSummaryResponse>({ method: "GET", url: "/reports/gst", params }),
+    purchases: (params?: { tab?: string; fromDate?: string; toDate?: string; search?: string; page?: number; limit?: number }) =>
+      requestApi<ReportResult<Record<string, unknown>>>({ method: "GET", url: "/reports/purchases", params }),
+    inventory: (params?: { tab?: string; fromDate?: string; toDate?: string; search?: string; page?: number; limit?: number }) =>
+      requestApi<ReportResult<Record<string, unknown>>>({ method: "GET", url: "/reports/inventory", params }),
     downloadCsv: (reportPath: string, params: Record<string, unknown> | undefined, filename: string) =>
       downloadBinary(`/reports/${reportPath}`, { ...(params ?? {}), export: "csv" }, filename),
   },
 
   users: {
     list: () => requestApi<User[]>({ method: "GET", url: "/users" }),
+    create: (payload: {
+      name: string;
+      email: string;
+      mobile: string;
+      roleId: User["roleId"];
+      password: string;
+      pinCode?: string;
+      status?: "ACTIVE" | "INACTIVE";
+    }) => requestApi<User>({ method: "POST", url: "/users", data: payload }),
+    update: (
+      id: string,
+      payload: {
+        name?: string;
+        email?: string;
+        mobile?: string;
+        roleId?: User["roleId"];
+        password?: string;
+        pinCode?: string | null;
+        status?: "ACTIVE" | "INACTIVE";
+      },
+    ) => requestApi<User>({ method: "PATCH", url: `/users/${id}`, data: payload }),
+    setStatus: (id: string, status: "ACTIVE" | "INACTIVE") =>
+      requestApi<User>({ method: "PATCH", url: `/users/${id}/status`, data: { status } }),
+    roles: () =>
+      requestApi<Array<{ id: User["roleId"]; name: string; description: string; permissions: string[] }>>({
+        method: "GET",
+        url: "/users/roles",
+      }),
+    updateRolePermissions: (roleId: User["roleId"], permissions: string[]) =>
+      requestApi<{ id: User["roleId"]; name: string; description: string; permissions: string[] }>({
+        method: "PATCH",
+        url: `/users/roles/${roleId}/permissions`,
+        data: { permissions },
+      }),
   },
 
   audit: {

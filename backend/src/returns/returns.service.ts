@@ -285,6 +285,7 @@ export class ReturnsService {
           condition: it.condition,
         })),
         userId: actor.sub,
+        manager,
       });
 
       await manager.query(

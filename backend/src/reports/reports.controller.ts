@@ -274,4 +274,38 @@ export class ReportsController {
     assertPermission(req.user, 'reports.financial');
     return { success: true, data: await this.reports.netSalesReport(this.extractFilter(q)) };
   }
+
+  @Get('purchases')
+  async purchases(
+    @Query() q: Record<string, string | undefined>,
+    @Req() req: AuthenticatedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertPermission(req.user, 'reports.purchases');
+    const tab = (q.tab ?? 'daily').toLowerCase();
+    const data = await this.reports.purchaseReport({ ...this.extractFilter(q), tab });
+    const colsByTab: Record<string, string[]> = {
+      daily: ['purchaseNumber', 'supplierInvoiceNumber', 'purchaseDate', 'supplierName', 'subtotal', 'gstTotal', 'grandTotal', 'paidAmount', 'pendingAmount', 'paymentStatus'],
+      monthly: ['month', 'purchaseCount', 'subtotal', 'gstTotal', 'totalAmount', 'paidAmount', 'pendingAmount'],
+      supplier: ['supplierName', 'mobile', 'purchaseCount', 'totalAmount', 'paidAmount', 'outstandingBalance'],
+      product: ['productName', 'sku', 'totalQty', 'avgCost', 'totalCost'],
+    };
+    return this.respondOrCsv(res, q.export, `purchase-report-${tab}`, colsByTab[tab] ?? colsByTab.daily, data);
+  }
+
+  @Get('inventory')
+  async inventory(
+    @Query() q: Record<string, string | undefined>,
+    @Req() req: AuthenticatedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    assertPermission(req.user, 'reports.inventory');
+    const tab = (q.tab ?? 'current').toLowerCase();
+    const data = await this.reports.inventoryReport({ ...this.extractFilter(q), tab });
+    const cols =
+      tab === 'movements'
+        ? ['createdAt', 'productName', 'sku', 'movementType', 'previousStock', 'addedQty', 'reducedQty', 'currentStock', 'reference', 'userName']
+        : ['productName', 'sku', 'barcode', 'categoryName', 'unit', 'currentStock', 'minStock', 'damagedStock', 'expiredStock', 'purchasePrice', 'sellingPrice', 'stockValue'];
+    return this.respondOrCsv(res, q.export, `inventory-report-${tab}`, cols, data);
+  }
 }

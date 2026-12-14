@@ -29,9 +29,20 @@ export class DashboardService {
     const rangeReturnsPredicate = this.rangePredicate('return_date', range, true);
     const todayExpPredicate = this.rangePredicate('expense_date', 'TODAY', true);
     const rangeExpPredicate = this.rangePredicate('expense_date', range, true);
+    const todayPurPredicate = this.rangePredicate('purchase_date', 'TODAY', true);
+    const rangePurPredicate = this.rangePredicate('purchase_date', range, true);
 
-    const [todaySalesRows, rangeSalesRows, todayPaymentRows, rangeReturnRows, expRows, topProdRows, inventorySummary] =
-      await Promise.all([
+    const [
+      todaySalesRows,
+      rangeSalesRows,
+      todayPaymentRows,
+      rangeReturnRows,
+      expRows,
+      purRows,
+      supRows,
+      topProdRows,
+      inventorySummary,
+    ] = await Promise.all([
         this.dataSource.query(
           `SELECT
              COUNT(*)::int AS invoice_count,
@@ -70,6 +81,18 @@ export class DashboardService {
         ),
         this.dataSource.query(
           `SELECT
+             COUNT(*) FILTER (WHERE ${rangePurPredicate})::int AS purchase_count,
+             COALESCE(SUM(CASE WHEN ${todayPurPredicate} THEN grand_total ELSE 0 END), 0)::text AS todays_purchases,
+             COALESCE(SUM(CASE WHEN ${rangePurPredicate} THEN grand_total ELSE 0 END), 0)::text AS range_purchases
+           FROM purchases
+           WHERE status = 'RECEIVED'`,
+        ),
+        this.dataSource.query(
+          `SELECT COALESCE(SUM(outstanding_balance), 0)::text AS supplier_payables
+           FROM suppliers`,
+        ),
+        this.dataSource.query(
+          `SELECT
              si.sellable_key,
              MAX(si.product_name) AS name,
              MAX(si.sku) AS sku,
@@ -104,6 +127,13 @@ export class DashboardService {
       totalExpenses: fromPaise(toPaise(String(expRows[0]?.range_expenses ?? '0'))),
       grossSalesInRange: fromPaise(rangeSalesPaise),
       netSales: fromPaise(Math.max(0, rangeSalesPaise - returnsPaise)),
+      purchaseSummary: {
+        available: true,
+        todaysPurchases: fromPaise(toPaise(String(purRows[0]?.todays_purchases ?? '0'))),
+        totalPurchases: fromPaise(toPaise(String(purRows[0]?.range_purchases ?? '0'))),
+        purchaseCount: Number(purRows[0]?.purchase_count ?? 0),
+        outstandingSupplierPayables: fromPaise(toPaise(String(supRows[0]?.supplier_payables ?? '0'))),
+      },
       topSellingProducts: topProdRows.map((row: Record<string, any>) => ({
         sellableKey: row.sellable_key,
         name: row.name,

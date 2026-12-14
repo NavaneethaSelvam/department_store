@@ -24,6 +24,7 @@ import { CatalogModule } from './catalog/catalog.module';
 import { SuppliersModule } from './suppliers/suppliers.module';
 import { PurchasesModule } from './purchases/purchases.module';
 import { InventoryModule } from './inventory/inventory.module';
+import { UsersModule } from './users/users.module';
 
 @Module({
   imports: [
@@ -64,6 +65,7 @@ import { InventoryModule } from './inventory/inventory.module';
     SuppliersModule,
     PurchasesModule,
     InventoryModule,
+    UsersModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: JwtAuthGuard }],

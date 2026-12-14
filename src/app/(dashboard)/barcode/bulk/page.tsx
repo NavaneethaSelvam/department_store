@@ -8,6 +8,8 @@ import { BarcodePrintItem, LabelTemplateSize } from "@/types";
 import { LABEL_TEMPLATES } from "@/constants";
 import { getSellableItems } from "@/utils/barcode";
 import { printerAdapter } from "@/services/hardware/printerAdapter";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { PermissionGuard } from "@/components/shared/PermissionGuard";
 import { LabelSheetPreview } from "@/components/barcode/LabelSheetPreview";
@@ -61,10 +63,20 @@ export default function BulkBarcodePage() {
 
   const totalLabels = printItems.reduce((sum, i) => sum + i.quantity, 0);
 
-  const handleBulkGenerateMissing = () => {
+  const handleBulkGenerateMissing = async () => {
     const keys = sellables.filter((s) => !s.barcode).map((s) => s.key);
     if (keys.length === 0) {
       toast.info("All active sellable items already have assigned barcodes.");
+      return;
+    }
+    if (DATA_MODE === "api") {
+      try {
+        const res = await apiRegistry.barcodes.bulkGenerate(keys);
+        window.dispatchEvent(new Event("pos:refresh-app-data"));
+        toast.success(`Generated Code 128 barcodes for ${res.updatedCount} item(s).`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to bulk generate barcodes");
+      }
       return;
     }
     const res = bulkGenerateMissingBarcodes(keys);
@@ -74,6 +86,26 @@ export default function BulkBarcodePage() {
   const handlePrintAll = async () => {
     if (printItems.length === 0) {
       toast.error("Enter label quantity > 0 for at least one product");
+      return;
+    }
+    if (DATA_MODE === "api") {
+      try {
+        const createdJob = await apiRegistry.barcodes.recordPrintJob({
+          template,
+          printerName: settings.printerConfig.labelPrinterName,
+          totalLabels,
+          items: printItems,
+          isReprint: false,
+        });
+        usePosStore.setState((state) => ({
+          printJobs: [createdJob, ...state.printJobs],
+        }));
+        const printRes = await printerAdapter.printLabels(createdJob, settings);
+        if (printRes.ok) toast.success(printRes.message);
+        else toast.warning(printRes.message);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to record barcode print job");
+      }
       return;
     }
     const jobRes = recordBarcodePrintJob({

@@ -341,6 +341,7 @@ export class SalesService {
           quantity: l.quantity,
         })),
         userId: actor.sub,
+        manager,
       });
 
       await manager.query(
@@ -613,6 +614,7 @@ export class SalesService {
         })),
         userId: actor.sub,
         reason: reason.trim(),
+        manager,
       });
 
       await manager.query(

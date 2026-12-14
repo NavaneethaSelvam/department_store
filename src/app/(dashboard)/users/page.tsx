@@ -24,6 +24,8 @@ import { TabsBar } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { formatDateTime } from "@/utils/format";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 type UserFormValues = z.infer<typeof userSchema>;
 
@@ -38,6 +40,7 @@ export default function UsersPage() {
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingUser, setEditingUser] = React.useState<User | null>(null);
   const [selectedRole, setSelectedRole] = React.useState<RoleId>("STORE_MANAGER");
+  const [passwordInput, setPasswordInput] = React.useState("");
 
   const {
     register,
@@ -58,6 +61,7 @@ export default function UsersPage() {
 
   const openNewUser = () => {
     setEditingUser(null);
+    setPasswordInput("");
     reset({
       name: "",
       email: "",
@@ -71,6 +75,7 @@ export default function UsersPage() {
 
   const openEditUser = (u: User) => {
     setEditingUser(u);
+    setPasswordInput("");
     reset({
       name: u.name,
       email: u.email,
@@ -82,7 +87,48 @@ export default function UsersPage() {
     setModalOpen(true);
   };
 
-  const onSubmit = (values: UserFormValues) => {
+  const onSubmit = async (values: UserFormValues) => {
+    if (DATA_MODE === "api") {
+      if (!editingUser && passwordInput.trim().length < 6) {
+        toast.error("Password must be at least 6 characters for new users");
+        return;
+      }
+      if (editingUser && passwordInput.trim() && passwordInput.trim().length < 6) {
+        toast.error("New password must be at least 6 characters");
+        return;
+      }
+      try {
+        const saved = editingUser
+          ? await apiRegistry.users.update(editingUser.id, {
+              name: values.name,
+              email: values.email,
+              mobile: values.mobile,
+              roleId: values.roleId,
+              status: values.status,
+              pinCode: values.pinCode?.trim() ? values.pinCode.trim() : null,
+              ...(passwordInput.trim() ? { password: passwordInput.trim() } : {}),
+            })
+          : await apiRegistry.users.create({
+              name: values.name,
+              email: values.email,
+              mobile: values.mobile,
+              roleId: values.roleId,
+              status: values.status,
+              password: passwordInput.trim(),
+              pinCode: values.pinCode?.trim() || undefined,
+            });
+        usePosStore.setState((state) => ({
+          users: editingUser
+            ? state.users.map((u) => (u.id === editingUser.id ? saved : u))
+            : [...state.users, saved],
+        }));
+        toast.success(editingUser ? "User updated" : "User created");
+        setModalOpen(false);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to save user");
+      }
+      return;
+    }
     const res = saveUser({
       id: editingUser?.id,
       name: values.name,
@@ -100,10 +146,28 @@ export default function UsersPage() {
     }
   };
 
-  const handleTogglePerm = (perm: PermissionKey) => {
+  const handleTogglePerm = async (perm: PermissionKey) => {
     const current = roles[selectedRole].permissions;
     const exists = current.includes(perm);
     const next = exists ? current.filter((p) => p !== perm) : [...current, perm];
+    if (DATA_MODE === "api") {
+      try {
+        const updatedRole = await apiRegistry.users.updateRolePermissions(selectedRole, next);
+        usePosStore.setState((state) => ({
+          roles: {
+            ...state.roles,
+            [selectedRole]: {
+              ...state.roles[selectedRole],
+              permissions: updatedRole.permissions as PermissionKey[],
+            },
+          },
+        }));
+        toast.success("Role permissions updated");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Failed to update role permissions");
+      }
+      return;
+    }
     updateRolePermissions(selectedRole, next);
     toast.success("Role permissions updated");
   };
@@ -163,7 +227,20 @@ export default function UsersPage() {
           <Button
             variant={row.original.status === "ACTIVE" ? "ghost" : "outline"}
             size="xs"
-            onClick={() => {
+            onClick={async () => {
+              if (DATA_MODE === "api") {
+                try {
+                  const nextStatus = row.original.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
+                  const saved = await apiRegistry.users.setStatus(row.original.id, nextStatus);
+                  usePosStore.setState((state) => ({
+                    users: state.users.map((u) => (u.id === row.original.id ? saved : u)),
+                  }));
+                  toast.success("User status updated");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Unable to update user status");
+                }
+                return;
+              }
               const res = toggleUserStatus(row.original.id);
               if (res.ok) toast.success("User status updated");
               else toast.error(res.error);
@@ -344,6 +421,20 @@ export default function UsersPage() {
                 )}
               </div>
             </div>
+
+            {DATA_MODE === "api" && (
+              <div className="space-y-2">
+                <Label requiredMark={!editingUser}>
+                  {editingUser ? "Reset Password (Optional)" : "Login Password"}
+                </Label>
+                <Input
+                  type="password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder={editingUser ? "Leave blank to keep existing password" : "Minimum 6 characters"}
+                />
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>

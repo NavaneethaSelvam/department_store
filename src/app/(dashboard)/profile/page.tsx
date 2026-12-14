@@ -11,6 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { formatDateTime } from "@/utils/format";
+import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 export default function ProfilePage() {
   const currentUser = usePosStore((s) => s.getCurrentUser());
@@ -31,7 +33,7 @@ export default function ProfilePage() {
   if (!currentUser) return null;
   const role = roles[currentUser.roleId];
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (name.trim().length < 2) {
       toast.error("Name must be at least 2 characters");
@@ -39,6 +41,19 @@ export default function ProfilePage() {
     }
     if (!/^[0-9]{10}$/.test(mobile.trim())) {
       toast.error("Mobile must be 10 digits");
+      return;
+    }
+    if (DATA_MODE === "api") {
+      try {
+        const updated = await apiRegistry.auth.updateProfile({
+          name: name.trim(),
+          mobile: mobile.trim(),
+        });
+        usePosStore.getState().setAuthenticatedUser(updated);
+        toast.success("Profile updated");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Unable to update profile");
+      }
       return;
     }
     const res = updateProfile({ name: name.trim(), mobile: mobile.trim() });
