@@ -1,5 +1,34 @@
 export type RoleId = "SUPER_ADMIN" | "STORE_MANAGER" | "CASHIER" | "INVENTORY_STAFF";
 
+export type DiscountType = "PERCENT" | "FLAT";
+
+export interface DiscountRuleSettings {
+  enabled: boolean;
+  type: DiscountType;
+  maxPercentage: number;
+  maxFlatAmount: number;
+}
+
+export interface DiscountSettings {
+  individualProduct: DiscountRuleSettings;
+  overallBill: DiscountRuleSettings;
+}
+
+export const DEFAULT_DISCOUNT_SETTINGS: DiscountSettings = {
+  individualProduct: {
+    enabled: true,
+    type: "PERCENT",
+    maxPercentage: 10,
+    maxFlatAmount: 50,
+  },
+  overallBill: {
+    enabled: true,
+    type: "PERCENT",
+    maxPercentage: 20,
+    maxFlatAmount: 200,
+  },
+};
+
 export type PermissionKey =
   | "dashboard.view"
   | "products.view"
@@ -98,6 +127,13 @@ export interface ProductVariant {
   barcodeType: BarcodeStandard;
   size?: string;
   weight?: string;
+  individualWeight?: number | null;
+  weightUnit?: string;
+  unit?: string;
+  gstRate?: number;
+  packQuantity?: number;
+  totalWeight?: number | null;
+  totalWeightUnit?: string | null;
   color?: string;
   packagingQty?: string;
   purchasePrice: number;
@@ -125,6 +161,8 @@ export interface Product {
   mrp: number;
   gstRate: number;
   unit: string;
+  weightUnit?: string;
+  individualWeight?: number | null;
   openingStock: number;
   currentStock: number;
   damagedStock: number;
@@ -602,6 +640,7 @@ export interface StoreSettings {
     receiptPrinterConnection: "BROWSER" | "USB_BRIDGE" | "NETWORK";
   };
   enabledPaymentMethods: PaymentMethod[];
+  discountSettings: DiscountSettings;
   cashierMaxDiscountPercent: number;
   defaultLowStockThreshold: number;
   expiryAlertDays: number;

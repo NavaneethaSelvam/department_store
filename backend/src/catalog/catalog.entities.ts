@@ -91,6 +91,12 @@ export class ProductEntity {
   @Column({ type: 'varchar', length: 30 })
   unit!: string;
 
+  @Column({ name: 'weight_unit', type: 'varchar', length: 30, nullable: true })
+  weightUnit!: string | null;
+
+  @Column({ name: 'individual_weight', type: 'numeric', precision: 12, scale: 3, nullable: true })
+  individualWeight!: string | null;
+
   @Column({ name: 'min_stock', type: 'numeric', precision: 12, scale: 3, default: 0 })
   minStock!: string;
 
@@ -125,6 +131,9 @@ export class ProductVariantEntity {
   @Column({ name: 'product_id', type: 'varchar', length: 64 })
   productId!: string;
 
+  @Column({ name: 'variant_name', type: 'varchar', length: 200, default: '' })
+  variantName!: string;
+
   @Column({ type: 'varchar', length: 64, unique: true })
   sku!: string;
 
@@ -139,6 +148,18 @@ export class ProductVariantEntity {
 
   @Column({ type: 'varchar', length: 80, nullable: true })
   weight!: string | null;
+
+  @Column({ name: 'individual_weight', type: 'numeric', precision: 12, scale: 3, nullable: true })
+  individualWeight!: string | null;
+
+  @Column({ type: 'varchar', length: 30, nullable: true })
+  unit!: string | null;
+
+  @Column({ name: 'gst_rate', type: 'numeric', precision: 5, scale: 2, nullable: true })
+  gstRate!: string | null;
+
+  @Column({ name: 'pack_quantity', type: 'numeric', precision: 12, scale: 3, nullable: true })
+  packQuantity!: string | null;
 
   @Column({ type: 'varchar', length: 80, nullable: true })
   color!: string | null;

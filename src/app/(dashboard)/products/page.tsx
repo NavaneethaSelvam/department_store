@@ -260,7 +260,8 @@ export default function ProductsPage() {
         <div className="tabular-nums text-[15px]">
           <p className="font-semibold">{formatCurrency(row.original.sellingPrice, cur)}</p>
           <p className="text-sm text-muted-foreground">
-            MRP: {formatCurrency(row.original.mrp, cur)} · {row.original.gstRate}% GST
+            MRP: {formatCurrency(row.original.mrp, cur)}
+            {" · "}{row.original.gstRate}% GST
           </p>
         </div>
       ),
@@ -270,12 +271,13 @@ export default function ProductsPage() {
       header: "Stock",
       cell: ({ row }) => {
         const p = row.original;
-        const variant =
-          p.currentStock === 0
+        const variant = p.hasVariants
+          ? p.currentStock === 0 ? "danger" : "secondary"
+          : p.currentStock === 0
             ? "danger"
             : p.currentStock <= p.minStock
-            ? "warning"
-            : "success";
+              ? "warning"
+              : "success";
         return (
           <Badge variant={variant} className="tabular-nums">
             {p.currentStock} {p.unit}
@@ -441,6 +443,7 @@ export default function ProductsPage() {
         >
           {editingProduct && (
             <ProductForm
+              key={editingProduct.id}
               initialProduct={editingProduct}
               onSuccess={() => setEditingProduct(null)}
               onCancel={() => setEditingProduct(null)}
@@ -491,6 +494,10 @@ export default function ProductsPage() {
                   </strong>
                 </div>
                 <div>
+                  <span className="text-muted-foreground">Minimum Stock:</span>{" "}
+                  <strong>{viewingProduct.minStock} {viewingProduct.unit}</strong>
+                </div>
+                <div>
                   <span className="text-muted-foreground">Sellable Stock:</span>{" "}
                   <strong>
                     {viewingProduct.currentStock} {viewingProduct.unit}
@@ -515,13 +522,13 @@ export default function ProductsPage() {
                         <div>
                           <p className="font-semibold">{v.sku}</p>
                           <p className="text-sm text-muted-foreground">
-                            {[v.size, v.weight, v.color, v.packagingQty].filter(Boolean).join(" / ")} · Barcode:{" "}
+                            {[v.size, v.individualWeight == null ? v.weight : `${v.individualWeight} ${v.weightUnit || v.unit || viewingProduct.unit}`, v.color, v.packagingQty].filter(Boolean).join(" / ")} · Barcode:{" "}
                             {v.barcode}
                           </p>
                         </div>
                         <div className="text-right tabular-nums">
                           <p className="font-semibold">{formatCurrency(v.sellingPrice, cur)}</p>
-                          <p className="text-sm text-muted-foreground">Stock: {v.currentStock}</p>
+                          <p className="text-sm text-muted-foreground">Stock: {v.currentStock} {viewingProduct.unit}</p>
                         </div>
                       </div>
                     ))}

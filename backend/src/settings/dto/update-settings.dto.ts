@@ -3,6 +3,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsDefined,
   IsIn,
   IsInt,
   IsNumber,
@@ -13,7 +14,31 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+import { DiscountRuleSettings } from '../discount-settings';
+
+export class DiscountRuleSettingsDto implements DiscountRuleSettings {
+  @IsBoolean()
+  enabled!: boolean;
+
+  @IsIn(['PERCENT', 'FLAT'])
+  type!: 'PERCENT' | 'FLAT';
+
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(100)
+  maxPercentage!: number;
+
+  @Type(() => Number) @IsNumber({ maxDecimalPlaces: 2 }) @Min(0)
+  maxFlatAmount!: number;
+}
+
+export class UpdateDiscountSettingsDto {
+  @IsDefined() @ValidateNested() @Type(() => DiscountRuleSettingsDto)
+  individualProduct!: DiscountRuleSettingsDto;
+
+  @IsDefined() @ValidateNested() @Type(() => DiscountRuleSettingsDto)
+  overallBill!: DiscountRuleSettingsDto;
+}
 
 export class UpdateStoreSettingsDto {
   @IsString() @IsOptional() @MaxLength(160)

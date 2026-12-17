@@ -88,7 +88,13 @@ export function getSellableItems(products: Product[]): SellableItem[] {
   for (const p of products) {
     if (p.hasVariants && p.variants.length > 0) {
       for (const v of p.variants) {
-        const parts = [v.size, v.weight, v.color, v.packagingQty].filter(Boolean);
+        const variantUnit = v.weightUnit || v.unit || p.unit;
+        const individualWeight = v.individualWeight == null
+          ? v.weight
+          : variantUnit.toLowerCase() === "bundle"
+            ? `${v.individualWeight} per bundle`
+            : `${v.individualWeight} ${variantUnit}`;
+        const parts = [v.size, individualWeight, v.color, v.packagingQty].filter(Boolean);
         const variantLabel = parts.join(" / ") || v.sku;
         items.push({
           key: `${p.id}__${v.id}`,
@@ -110,7 +116,7 @@ export function getSellableItems(products: Product[]): SellableItem[] {
           currentStock: v.currentStock,
           damagedStock: v.damagedStock,
           expiredStock: v.expiredStock,
-          minStock: v.minStock,
+          minStock: p.minStock,
           imageUrl: p.imageUrl,
           status: p.status === "INACTIVE" ? "INACTIVE" : v.status,
           expiryTracking: p.expiryTracking,
@@ -118,10 +124,16 @@ export function getSellableItems(products: Product[]): SellableItem[] {
         });
       }
     } else {
+      const individualWeight = p.individualWeight == null
+        ? undefined
+        : (p.weightUnit || p.unit).toLowerCase() === "bundle"
+          ? `${p.individualWeight} per bundle`
+          : `${p.individualWeight} ${p.weightUnit || p.unit}`;
       items.push({
         key: p.id,
         productId: p.id,
         name: p.name,
+        variantLabel: individualWeight,
         categoryId: p.categoryId,
         brandId: p.brandId,
         hsnCode: p.hsnCode,

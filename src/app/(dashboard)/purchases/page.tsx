@@ -94,6 +94,12 @@ export default function PurchaseHistoryPage() {
       cell: ({ row }) => (
         <div>
           <p className="font-mono text-[15px] font-semibold">{row.original.purchaseNumber}</p>
+          <p
+            className="max-w-[220px] truncate text-xs text-muted-foreground"
+            title={row.original.items.map((item) => item.name).join(", ")}
+          >
+            Product: {row.original.items.map((item) => item.name).join(", ")}
+          </p>
           <p className="text-sm text-muted-foreground">
             Inv: {row.original.supplierInvoiceNumber}
           </p>

@@ -64,12 +64,24 @@ export default function ProductVariantsPage() {
       ),
     },
     {
+      accessorKey: "gstRate",
+      header: "GST",
+      cell: ({ row }) => <span className="tabular-nums">{row.original.gstRate}%</span>,
+    },
+    {
       accessorKey: "currentStock",
       header: "Stock",
       cell: ({ row }) => (
         <Badge variant={row.original.currentStock <= row.original.minStock ? "warning" : "success"}>
           {row.original.currentStock} {row.original.unit}
         </Badge>
+      ),
+    },
+    {
+      accessorKey: "minStock",
+      header: "Minimum Stock",
+      cell: ({ row }) => (
+        <span className="tabular-nums">{row.original.minStock} {row.original.unit}</span>
       ),
     },
     {

@@ -1,4 +1,5 @@
 import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
+import type { DiscountSettings } from './discount-settings';
 
 @Entity({ name: 'store_settings' })
 export class StoreSettingsEntity {
@@ -70,6 +71,13 @@ export class StoreSettingsEntity {
 
   @Column({ name: 'enabled_payment_methods', type: 'jsonb', default: () => `'["CASH","UPI","GOOGLE_PAY","PHONEPE","CARD","SPLIT","CREDIT"]'::jsonb` })
   enabledPaymentMethods!: string[];
+
+  @Column({
+    name: 'discount_settings',
+    type: 'jsonb',
+    default: () => `'{"individualProduct":{"enabled":true,"type":"PERCENT","maxPercentage":10,"maxFlatAmount":50},"overallBill":{"enabled":true,"type":"PERCENT","maxPercentage":20,"maxFlatAmount":200}}'::jsonb`,
+  })
+  discountSettings!: DiscountSettings;
 
   @Column({ name: 'cashier_max_discount_percent', type: 'numeric', precision: 5, scale: 2, default: 20 })
   cashierMaxDiscountPercent!: string;

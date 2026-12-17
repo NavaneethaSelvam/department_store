@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -15,13 +15,35 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { z } from "zod";
 import { apiRegistry } from "@/services/api/endpoints";
+import { DATA_MODE } from "@/services/api/client";
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
 export default function LoginPage() {
   const router = useRouter();
   const setAuthenticatedUser = usePosStore((s) => s.setAuthenticatedUser);
-  const storeName = usePosStore((s) => s.settings.storeName);
+  const settings = usePosStore((s) => s.settings);
+
+  React.useEffect(() => {
+    if (DATA_MODE !== "api") return;
+    let active = true;
+    void apiRegistry.settings.getPublicBranding()
+      .then((branding) => {
+        if (active) {
+          usePosStore.setState((state) => ({
+            settings: { ...state.settings, ...branding },
+          }));
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          toast.error(error instanceof Error ? error.message : "Unable to load store branding");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const {
     register,
@@ -50,10 +72,24 @@ export default function LoginPage() {
   return (
     <div className="w-full max-w-lg space-y-6">
       <div className="flex flex-col items-center text-center">
-        <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-md">
-          <Store className="h-7 w-7" />
+        <div className="mb-3 flex h-16 w-16 items-center justify-center overflow-hidden rounded-xl bg-primary text-primary-foreground shadow-md">
+          {settings.storeLogoUrl ? (
+            <Image
+              src={settings.storeLogoUrl}
+              alt={`${settings.storeName} logo`}
+              width={64}
+              height={64}
+              unoptimized
+              className="h-full w-full object-contain"
+            />
+          ) : (
+            <Store className="h-7 w-7" />
+          )}
         </div>
-        <h1 className="text-[28px] font-bold tracking-tight">{storeName}</h1>
+        <h1 className="text-[28px] font-bold tracking-tight">{settings.storeName}</h1>
+        {settings.storeTagline && (
+          <p className="mt-1 text-sm text-muted-foreground">{settings.storeTagline}</p>
+        )}
         <p className="mt-1.5 text-[15px] text-muted-foreground">
           Departmental Store POS &amp; Barcode Management System
         </p>
@@ -84,9 +120,6 @@ export default function LoginPage() {
                 <Label htmlFor="password" requiredMark>
                   Password
                 </Label>
-                <Link href="/forgot-password" className="text-sm font-medium text-primary hover:underline">
-                  Forgot password?
-                </Link>
               </div>
               <div className="relative">
                 <Lock className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
@@ -104,19 +137,7 @@ export default function LoginPage() {
         </CardContent>
       </Card>
 
-      <Card className="border-dashed">
-        <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2 text-sm uppercase tracking-wider text-muted-foreground">
-            <ShieldCheck className="h-4 w-4 text-primary" />
-            Secure Staff Access
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <p className="text-sm text-muted-foreground">
-            Sign in with the credentials assigned to you by your store administrator. Access and navigation are controlled by your backend role and permissions.
-          </p>
-        </CardContent>
-      </Card>
+    
     </div>
   );
 }

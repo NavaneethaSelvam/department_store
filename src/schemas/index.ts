@@ -5,21 +5,6 @@ export const loginSchema = z.object({
   password: z.string().min(4, "Password must be at least 4 characters"),
 });
 
-export const forgotPasswordSchema = z.object({
-  email: z.string().email("Enter a valid registered email address"),
-});
-
-export const resetPasswordSchema = z
-  .object({
-    token: z.string().min(4, "Enter a valid reset code"),
-    newPassword: z.string().min(6, "Password must be at least 6 characters"),
-    confirmPassword: z.string().min(6, "Confirm your new password"),
-  })
-  .refine((data) => data.newPassword === data.confirmPassword, {
-    message: "Passwords do not match",
-    path: ["confirmPassword"],
-  });
-
 export const userSchema = z.object({
   name: z.string().min(2, "Name must be at least 2 characters"),
   email: z.string().email("Enter a valid email address"),
@@ -52,14 +37,20 @@ export const productVariantSchema = z.object({
   barcodeType: z.enum(["CODE128", "EAN13", "EAN8"]).default("CODE128"),
   size: z.string().optional(),
   weight: z.string().optional(),
+  individualWeight: z.coerce.number().positive("Individual weight or quantity must be greater than zero"),
+  weightUnit: z.string().min(1, "Select a weight unit"),
+  unit: z.string().min(1, "Select a unit"),
+  packQuantity: z.coerce.number().min(0).optional(),
   color: z.string().optional(),
   packagingQty: z.string().optional(),
   purchasePrice: z.coerce.number().min(0, "Must be >= 0"),
   sellingPrice: z.coerce.number().min(0.01, "Must be > 0"),
   mrp: z.coerce.number().min(0.01, "Must be > 0"),
-  currentStock: z.coerce.number().int().min(0, "Cannot be negative"),
-  minStock: z.coerce.number().int().min(0, "Cannot be negative"),
+  currentStock: z.coerce.number().min(0, "Cannot be negative"),
   status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
+}).refine((variant) => variant.mrp >= variant.sellingPrice, {
+  message: "MRP cannot be less than Selling Price",
+  path: ["mrp"],
 });
 
 export const productSchema = z
@@ -73,11 +64,16 @@ export const productSchema = z
     barcode: z.string().optional(),
     barcodeType: z.enum(["CODE128", "EAN13", "EAN8"]).default("CODE128"),
     purchasePrice: z.coerce.number().min(0, "Purchase price cannot be negative"),
-    sellingPrice: z.coerce.number().min(0.01, "Selling price must be greater than 0"),
-    mrp: z.coerce.number().min(0.01, "MRP must be greater than 0"),
-    gstRate: z.coerce.number().min(0).max(28),
+    sellingPrice: z.coerce.number().min(0, "Selling price cannot be negative"),
+    mrp: z.coerce.number().min(0, "MRP cannot be negative"),
+    individualWeight: z.union([
+      z.literal(""),
+      z.coerce.number().positive("Weight must be greater than zero"),
+    ]).optional(),
+    gstRate: z.coerce.number().min(0).max(100),
     unit: z.string().min(1, "Unit is required"),
-    openingStock: z.coerce.number().int().min(0, "Opening stock cannot be negative"),
+    weightUnit: z.string().min(1, "Select a weight unit").default("g"),
+    openingStock: z.coerce.number().min(0, "Opening stock cannot be negative"),
     minStock: z.coerce.number().int().min(0, "Minimum stock cannot be negative"),
     imageUrl: z.string().optional(),
     status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
@@ -86,9 +82,21 @@ export const productSchema = z
     hasVariants: z.boolean().default(false),
     variants: z.array(productVariantSchema).default([]),
   })
-  .refine((data) => data.mrp >= data.sellingPrice, {
+  .refine((data) => data.hasVariants || data.sellingPrice > 0, {
+    message: "Selling price must be greater than 0",
+    path: ["sellingPrice"],
+  })
+  .refine((data) => data.hasVariants || data.mrp > 0, {
+    message: "MRP must be greater than 0",
+    path: ["mrp"],
+  })
+  .refine((data) => data.hasVariants || data.mrp >= data.sellingPrice, {
     message: "MRP cannot be less than Selling Price",
     path: ["mrp"],
+  })
+  .refine((data) => !data.hasVariants || data.variants.length > 0, {
+    message: "Add at least one product variant",
+    path: ["variants"],
   });
 
 export const supplierSchema = z.object({

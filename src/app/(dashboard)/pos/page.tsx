@@ -58,6 +58,7 @@ export default function PosBillingPage() {
   const settings = usePosStore((s) => s.settings);
   const heldBills = usePosStore((s) => s.heldBills);
   const hasPermission = usePosStore((s) => s.hasPermission);
+  const currentUserId = usePosStore((s) => s.currentUserId);
 
   const posCart = usePosStore((s) => s.posCart);
   const posCustomerId = usePosStore((s) => s.posCustomerId);
@@ -81,6 +82,13 @@ export default function PosBillingPage() {
 
   const barcodeInputRef = React.useRef<HTMLInputElement>(null);
   const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const barcodeScanQueueRef = React.useRef<string[]>([]);
+  const isProcessingBarcodeRef = React.useRef(false);
+  const barcodeInputVersionRef = React.useRef(0);
+  const apiContextRequestIdRef = React.useRef(0);
+  const lastQueuedBarcodeVersionRef = React.useRef(-1);
+  const scannerKeySequenceRef = React.useRef({ lastKeyAt: 0, count: 0 });
+  const scannerIdleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [barcodeInput, setBarcodeInput] = React.useState("");
   const [scanError, setScanError] = React.useState<string | null>(null);
@@ -88,6 +96,8 @@ export default function PosBillingPage() {
   const [catFilter, setCatFilter] = React.useState("ALL");
 
   const [apiStatus, setApiStatus] = React.useState<PosIntegrationStatus | null>(null);
+  const [apiStatusLoading, setApiStatusLoading] = React.useState(DATA_MODE === "api");
+  const [apiStatusError, setApiStatusError] = React.useState<string | null>(null);
   const [apiCatalog, setApiCatalog] = React.useState<PosCatalogItem[]>([]);
   const [apiCustomers, setApiCustomers] = React.useState<Customer[]>([]);
   const [apiHeldCount, setApiHeldCount] = React.useState<number>(0);
@@ -129,17 +139,33 @@ export default function PosBillingPage() {
   const customers = DATA_MODE === "api" ? apiCustomers : mockCustomers;
   const heldCount = DATA_MODE === "api" ? apiHeldCount : heldBills.length;
   const cur = settings.currencySymbol;
+  const productDiscountRule = settings.discountSettings.individualProduct;
+  const billDiscountRule = settings.discountSettings.overallBill;
 
   const loadApiPosContext = React.useCallback(async () => {
     if (DATA_MODE !== "api") return;
+    const requestId = ++apiContextRequestIdRef.current;
+    if (!currentUserId) {
+      setApiStatus(null);
+      setApiCatalog([]);
+      setApiStatusLoading(false);
+      return;
+    }
+
+    setApiStatus(null);
+    setApiStatusError(null);
+    setApiStatusLoading(true);
+    setApiCatalog([]);
     try {
-      const [status, custRes, heldList, liveSettings] = await Promise.all([
-        apiRegistry.pos.status(),
+      const status = await apiRegistry.pos.status();
+      if (requestId !== apiContextRequestIdRef.current) return;
+      setApiStatus(status);
+      const [custRes, heldList, liveSettings] = await Promise.all([
         apiRegistry.customers.list({ status: "ACTIVE", limit: 100 }),
         apiRegistry.pos.heldBills.list(),
         apiRegistry.settings.get(),
       ]);
-      setApiStatus(status);
+      if (requestId !== apiContextRequestIdRef.current) return;
       setApiCustomers(custRes.items);
       setApiHeldCount(heldList.length);
       usePosStore.setState((s) => ({
@@ -155,9 +181,16 @@ export default function PosBillingPage() {
         setApiCatalog([]);
       }
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Failed to initialize POS terminal");
+      if (requestId !== apiContextRequestIdRef.current) return;
+      const message = error instanceof Error ? error.message : "Failed to initialize POS terminal";
+      setApiStatusError(message);
+      toast.error(message);
+    } finally {
+      if (requestId === apiContextRequestIdRef.current) {
+        setApiStatusLoading(false);
+      }
     }
-  }, [hasPermission]);
+  }, [currentUserId, hasPermission]);
 
   React.useEffect(() => {
     void loadApiPosContext();
@@ -203,7 +236,13 @@ export default function PosBillingPage() {
         .map((item) => ({
           key: item.sellableKey,
           name: item.name,
-          variantLabel: item.variantLabel ?? undefined,
+          variantLabel: item.variantLabel ?? (
+            item.individualWeight == null
+              ? undefined
+              : (item.weightUnit || item.unit).toLowerCase() === "bundle"
+                ? `${item.individualWeight} per bundle`
+                : `${item.individualWeight} ${item.weightUnit || item.unit}`
+          ),
           sku: item.sku,
           barcode: item.barcode,
           sellingPrice: item.sellingPrice,
@@ -253,9 +292,10 @@ export default function PosBillingPage() {
         posCart,
         posBillDiscountType,
         posBillDiscountValue,
-        posIsInterState
+        posIsInterState,
+        settings.discountSettings
       ),
-    [posCart, posBillDiscountType, posBillDiscountValue, posIsInterState]
+    [posCart, posBillDiscountType, posBillDiscountValue, posIsInterState, settings.discountSettings]
   );
   const eligibleBillSubtotal = Math.max(
     0,
@@ -273,13 +313,75 @@ export default function PosBillingPage() {
       validateBillDiscount(
         posBillDiscountType,
         posBillDiscountValue,
-        eligibleBillSubtotal
+        eligibleBillSubtotal,
+        billDiscountRule
       ) || ""
     );
   }, [
     eligibleBillSubtotal,
     posBillDiscountType,
     posBillDiscountValue,
+    billDiscountRule,
+  ]);
+
+  React.useEffect(() => {
+    const state = usePosStore.getState();
+    const productRule = state.settings.discountSettings.individualProduct;
+    const billRule = state.settings.discountSettings.overallBill;
+    const normalizedCart = state.posCart.map((item) => {
+      const keepDiscount =
+        productRule.enabled &&
+        item.discountType === productRule.type &&
+        !validateProductDiscount(
+          productRule.type,
+          item.discountValue,
+          item.unitPrice * item.quantity,
+          productRule
+        );
+      return {
+        ...item,
+        discountType: productRule.type,
+        discountValue: keepDiscount ? item.discountValue : 0,
+      };
+    });
+    const preDiscountTotals = calculateCartTotals(
+      normalizedCart,
+      billRule.type,
+      0,
+      state.posIsInterState,
+      state.settings.discountSettings
+    );
+    const eligibleSubtotal =
+      preDiscountTotals.grossSubtotal - preDiscountTotals.itemDiscountsTotal;
+    const keepBillDiscount =
+      billRule.enabled &&
+      state.posBillDiscountType === billRule.type &&
+      !validateBillDiscount(
+        billRule.type,
+        state.posBillDiscountValue,
+        eligibleSubtotal,
+        billRule
+      );
+    const billValue = keepBillDiscount ? state.posBillDiscountValue : 0;
+
+    usePosStore.setState({
+      posCart: normalizedCart,
+      posBillDiscountType: billRule.type,
+      posBillDiscountValue: billValue,
+    });
+    setBillDiscountInput(String(billValue));
+    setBillDiscountError("");
+    setProductDiscountDrafts({});
+    setProductDiscountErrors({});
+  }, [
+    productDiscountRule.enabled,
+    productDiscountRule.type,
+    productDiscountRule.maxPercentage,
+    productDiscountRule.maxFlatAmount,
+    billDiscountRule.enabled,
+    billDiscountRule.type,
+    billDiscountRule.maxPercentage,
+    billDiscountRule.maxFlatAmount,
   ]);
 
   React.useEffect(() => {
@@ -308,17 +410,27 @@ export default function PosBillingPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [posCart.length]);
 
+  React.useEffect(
+    () => () => {
+      if (scannerIdleTimerRef.current) clearTimeout(scannerIdleTimerRef.current);
+    },
+    []
+  );
+
   const addApiCatalogItemToCart = (item: PosCatalogItem, qty = 1) => {
     const maxAvail = item.availableStock ?? 999999;
-    const existing = posCart.find((c) => c.sellableKey === item.sellableKey);
+    const currentCart = usePosStore.getState().posCart;
+    const existing = currentCart.find((c) => c.sellableKey === item.sellableKey);
     const nextQty = (existing?.quantity || 0) + qty;
     if (apiStatus?.inventoryAvailable && nextQty > maxAvail) {
-      toast.error(`Insufficient stock for ${item.name}. Available: ${maxAvail} ${item.unit}`);
+      const message = `Insufficient stock for ${item.name}. Available: ${maxAvail} ${item.unit}`;
+      setScanError(message);
+      toast.error(message);
       return false;
     }
 
     const nextCart: CartItem[] = existing
-      ? posCart.map((c) =>
+      ? currentCart.map((c) =>
           c.sellableKey === item.sellableKey
             ? { ...c, quantity: nextQty, maxStock: maxAvail }
             : c
@@ -339,7 +451,7 @@ export default function PosBillingPage() {
             unitPrice: item.sellingPrice,
             mrp: item.mrp,
             purchasePrice: item.purchasePrice,
-            discountType: "FLAT",
+            discountType: settings.discountSettings.individualProduct.type,
             discountValue: 0,
             gstRate: item.gstRate,
             maxStock: maxAvail,
@@ -350,43 +462,102 @@ export default function PosBillingPage() {
     return true;
   };
 
-  const handleBarcodeSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setScanError(null);
+  const processBarcodeScanQueue = async () => {
+    if (isProcessingBarcodeRef.current) return;
+    isProcessingBarcodeRef.current = true;
 
-    if (DATA_MODE === "api") {
-      const code = barcodeInput.trim();
-      if (!code) {
-        setScanError("Scan or enter a barcode");
-        return;
-      }
-      try {
-        const resolved = await apiRegistry.pos.resolveBarcode(code);
-        if (addApiCatalogItemToCart(resolved, 1)) {
-          toast.success(`Added ${resolved.name}`, { duration: 1400 });
-          setBarcodeInput("");
+    try {
+      while (barcodeScanQueueRef.current.length > 0) {
+        const code = barcodeScanQueueRef.current.shift();
+        if (!code) continue;
+        if (DATA_MODE === "api") {
+          try {
+            const resolved = await apiRegistry.pos.resolveBarcode(code);
+            if (addApiCatalogItemToCart(resolved, 1)) {
+              toast.success(`Added ${resolved.name}`, { duration: 1400 });
+            }
+          } catch (error) {
+            const errorMessage =
+              error instanceof Error
+                ? error.message
+                : "Barcode resolution failed";
+            const message = /no product found|not found/i.test(errorMessage)
+              ? `Product not found for barcode "${code}".`
+              : errorMessage;
+            setScanError(message);
+            toast.error(message);
+          }
+        } else {
+          const result = addToCartByBarcode(code);
+          if (result.ok && result.data) {
+            toast.success(`Added ${result.data.name}`, { duration: 1400 });
+          } else {
+            const errorMessage = result.error || "Barcode could not be resolved";
+            const message = /no active product found|not found/i.test(errorMessage)
+              ? `Product not found for barcode "${code}".`
+              : errorMessage;
+            setScanError(message);
+            toast.error(message);
+          }
         }
-      } catch (error) {
-        const msg =
-          error instanceof Error
-            ? error.message
-            : "Barcode resolution failed (Member 1 ProductCatalogPort unavailable)";
-        setScanError(msg);
-        toast.error(msg);
       }
+    } finally {
+      isProcessingBarcodeRef.current = false;
       barcodeInputRef.current?.focus();
+    }
+  };
+
+  const queueBarcodeScan = (rawBarcode: string) => {
+    const code = rawBarcode.trim();
+    if (!code) return;
+
+    const inputVersion = barcodeInputVersionRef.current;
+    if (inputVersion === lastQueuedBarcodeVersionRef.current) return;
+    lastQueuedBarcodeVersionRef.current = inputVersion;
+    barcodeScanQueueRef.current.push(code);
+    setBarcodeInput("");
+    setScanError(null);
+    if (barcodeInputRef.current) barcodeInputRef.current.value = "";
+    void processBarcodeScanQueue();
+  };
+
+  const handleBarcodeKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      if (scannerIdleTimerRef.current) clearTimeout(scannerIdleTimerRef.current);
+      scannerIdleTimerRef.current = null;
+      scannerKeySequenceRef.current = { lastKeyAt: 0, count: 0 };
+      return;
+    }
+    if (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey) return;
+
+    const now = Date.now();
+    const previous = scannerKeySequenceRef.current;
+    const count = now - previous.lastKeyAt <= 100 ? previous.count + 1 : 1;
+    scannerKeySequenceRef.current = { lastKeyAt: now, count };
+    if (count < 4) return;
+
+    if (scannerIdleTimerRef.current) clearTimeout(scannerIdleTimerRef.current);
+    scannerIdleTimerRef.current = setTimeout(() => {
+      queueBarcodeScan(barcodeInputRef.current?.value ?? "");
+      scannerKeySequenceRef.current = { lastKeyAt: 0, count: 0 };
+      scannerIdleTimerRef.current = null;
+    }, 120);
+  };
+
+  const handleBarcodeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = barcodeInputRef.current?.value ?? barcodeInput;
+    if (!code.trim()) {
+      if (barcodeInputVersionRef.current !== lastQueuedBarcodeVersionRef.current) {
+        setScanError("Scan or enter a barcode");
+      }
       return;
     }
 
-    const res = addToCartByBarcode(barcodeInput);
-    if (res.ok && res.data) {
-      toast.success(`Added ${res.data.name}`, { duration: 1400 });
-      setBarcodeInput("");
-    } else {
-      setScanError(res.error || "Barcode not recognized");
-      toast.error(res.error);
-    }
-    barcodeInputRef.current?.focus();
+    if (scannerIdleTimerRef.current) clearTimeout(scannerIdleTimerRef.current);
+    scannerIdleTimerRef.current = null;
+    scannerKeySequenceRef.current = { lastKeyAt: 0, count: 0 };
+    queueBarcodeScan(code);
   };
 
   const handleUpdateQty = (item: CartItem, nextQty: number) => {
@@ -411,7 +582,8 @@ export default function PosBillingPage() {
     if (!res.ok) toast.error(res.error);
   };
 
-  const handleBillDiscountChange = (type: "PERCENT" | "FLAT", rawValue: string) => {
+  const handleBillDiscountChange = (rawValue: string) => {
+    const type = billDiscountRule.type;
     setBillDiscountInput(rawValue);
     if (rawValue === "") {
       setBillDiscountError("");
@@ -433,7 +605,8 @@ export default function PosBillingPage() {
     const validationError = validateBillDiscount(
       type,
       value,
-      eligibleBillSubtotal
+      eligibleBillSubtotal,
+      billDiscountRule
     );
     if (validationError) {
       setBillDiscountError(validationError);
@@ -442,16 +615,6 @@ export default function PosBillingPage() {
 
     const result = setPosBillDiscount(type, value);
     setBillDiscountError(result.ok ? "" : result.error || "Invalid bill discount.");
-  };
-
-  const handleBillDiscountTypeChange = (type: "PERCENT" | "FLAT") => {
-    const result = setPosBillDiscount(type, posBillDiscountValue);
-    if (!result.ok) {
-      setBillDiscountError(result.error || "Invalid bill discount.");
-      return;
-    }
-    setBillDiscountInput(String(posBillDiscountValue));
-    setBillDiscountError("");
   };
 
   const handleProductDiscountValueChange = (
@@ -463,15 +626,15 @@ export default function PosBillingPage() {
       [item.sellableKey]: rawValue,
     }));
 
-    const isPercent = item.discountType === "PERCENT";
+    const isPercent = productDiscountRule.type === "PERCENT";
     const validFormat = isPercent
-      ? /^\d{0,2}$/.test(rawValue)
+      ? /^\d{0,3}$/.test(rawValue)
       : /^\d{0,3}(?:\.\d{0,2})?$/.test(rawValue);
     if (!validFormat) {
       setProductDiscountErrors((current) => ({
         ...current,
         [item.sellableKey]: isPercent
-          ? "Enter a whole percentage from 0 to 99."
+          ? "Enter a valid whole percentage."
           : "Enter a valid non-negative amount.",
       }));
       return;
@@ -479,9 +642,10 @@ export default function PosBillingPage() {
 
     const value = rawValue === "" ? 0 : Number(rawValue);
     const validationError = validateProductDiscount(
-      item.discountType,
+      productDiscountRule.type,
       value,
-      item.unitPrice * item.quantity
+      item.unitPrice * item.quantity,
+      productDiscountRule
     );
     if (validationError) {
       setProductDiscountErrors((current) => ({
@@ -493,7 +657,7 @@ export default function PosBillingPage() {
 
     const result = updateCartItemDiscount(
       item.sellableKey,
-      item.discountType,
+      productDiscountRule.type,
       value
     );
     if (!result.ok) {
@@ -510,42 +674,15 @@ export default function PosBillingPage() {
     });
   };
 
-  const handleProductDiscountTypeChange = (
-    item: (typeof posCart)[number],
-    type: "PERCENT" | "FLAT"
-  ) => {
-    const result = updateCartItemDiscount(
-      item.sellableKey,
-      type,
-      item.discountValue
-    );
-    if (!result.ok) {
-      setProductDiscountErrors((current) => ({
-        ...current,
-        [item.sellableKey]: result.error || "Invalid product discount.",
-      }));
-      return;
-    }
-
-    setProductDiscountDrafts((current) => ({
-      ...current,
-      [item.sellableKey]: String(item.discountValue || ""),
-    }));
-    setProductDiscountErrors((current) => {
-      const remaining = { ...current };
-      delete remaining[item.sellableKey];
-      return remaining;
-    });
-  };
-
   const hasProductDiscountErrors = posCart.some((item) => {
     return (
       Boolean(productDiscountErrors[item.sellableKey]) ||
       Boolean(
         validateProductDiscount(
-          item.discountType,
+          productDiscountRule.type,
           item.discountValue,
-          item.unitPrice * item.quantity
+          item.unitPrice * item.quantity,
+          productDiscountRule
         )
       )
     );
@@ -555,6 +692,10 @@ export default function PosBillingPage() {
     if (isSubmittingSale) return;
     if (billDiscountError) {
       toast.error(billDiscountError);
+      return;
+    }
+    if (hasProductDiscountErrors) {
+      toast.error("Fix the individual product discount errors before checkout");
       return;
     }
     if (posCart.length === 0) {
@@ -575,12 +716,12 @@ export default function PosBillingPage() {
           items: posCart.map((c) => ({
             sellableKey: c.sellableKey,
             quantity: c.quantity,
-            discountType: c.discountType,
-            discountValue: c.discountValue,
+            discountType: productDiscountRule.type,
+            discountValue: productDiscountRule.enabled ? c.discountValue : 0,
           })),
           customerId: posCustomerId || undefined,
-          billDiscountType: posBillDiscountType,
-          billDiscountValue: posBillDiscountValue,
+          billDiscountType: billDiscountRule.type,
+          billDiscountValue: billDiscountRule.enabled ? posBillDiscountValue : 0,
           isInterState: posIsInterState,
           paymentMethod,
           paymentReference: paymentReference.trim() || undefined,
@@ -629,8 +770,8 @@ export default function PosBillingPage() {
           label: holdLabel.trim() || undefined,
           customerId: posCustomerId || undefined,
           items: posCart,
-          billDiscountType: posBillDiscountType,
-          billDiscountValue: posBillDiscountValue,
+          billDiscountType: billDiscountRule.type,
+          billDiscountValue: billDiscountRule.enabled ? posBillDiscountValue : 0,
           isInterState: posIsInterState,
         });
         clearCart();
@@ -774,7 +915,9 @@ export default function PosBillingPage() {
               <Input
                 ref={barcodeInputRef}
                 value={barcodeInput}
+                onKeyDown={handleBarcodeKeyDown}
                 onChange={(e) => {
+                  barcodeInputVersionRef.current += 1;
                   setBarcodeInput(e.target.value);
                   if (scanError) setScanError(null);
                 }}
@@ -854,7 +997,9 @@ export default function PosBillingPage() {
                       <TableHead className="w-[176px]">Product</TableHead>
                       <TableHead className="w-[148px] text-center">Qty</TableHead>
                       <TableHead className="w-[82px] text-right">Price</TableHead>
-                      <TableHead className="w-[128px]">Item Disc</TableHead>
+                      <TableHead className="w-[128px]">
+                        Item Disc {productDiscountRule.type === "PERCENT" ? "(%)" : "(₹)"}
+                      </TableHead>
                       <TableHead className="w-[56px] text-right">GST</TableHead>
                       <TableHead className="w-[108px] text-right">Subtotal</TableHead>
                       <TableHead className="w-[42px]" />
@@ -866,13 +1011,14 @@ export default function PosBillingPage() {
                       const productDiscountError =
                         productDiscountErrors[item.sellableKey] ||
                         validateProductDiscount(
-                          item.discountType,
+                          productDiscountRule.type,
                           item.discountValue,
-                          item.unitPrice * item.quantity
+                          item.unitPrice * item.quantity,
+                          productDiscountRule
                         );
                       return (
                         <TableRow key={item.sellableKey}>
-                          <TableCell className="w-[176px]">
+                          <TableCell className="w-[176px] align-top pt-3">
                             <div className="flex items-center gap-3">
                               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40 text-xs font-bold">
                                 {item.imageUrl ? (
@@ -888,7 +1034,7 @@ export default function PosBillingPage() {
                               </div>
                               <div>
                                 <p className="text-[15px] font-semibold leading-snug">
-                                  {item.name} {item.variantLabel ? `(${item.variantLabel})` : ""}
+                                  {item.name} {item.variantLabel ? `- ${item.variantLabel}` : ""}
                                 </p>
                                 <p className="font-mono text-xs text-muted-foreground">
                                   {item.sku} · Stock: {item.maxStock}
@@ -897,98 +1043,85 @@ export default function PosBillingPage() {
                             </div>
                           </TableCell>
 
-                          <TableCell className="w-[148px]">
-                            <div className="flex items-center justify-center gap-0.5">
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="outline"
-                                className="h-9 w-8"
-                                onClick={() => handleUpdateQty(item, item.quantity - 1)}
-                              >
-                                <Minus className="h-4 w-4" />
-                              </Button>
-                              <Input
-                                type="number"
-                                min={1}
-                                max={item.maxStock}
-                                value={item.quantity}
-                                onChange={(e) => handleUpdateQty(item, Number(e.target.value))}
-                                className="h-9 w-12 px-1 text-center text-[13px] tabular-nums"
-                              />
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="outline"
-                                className="h-9 w-8"
-                                onClick={() => handleUpdateQty(item, item.quantity + 1)}
-                              >
-                                <Plus className="h-4 w-4" />
-                              </Button>
+                          <TableCell className="w-[148px] align-top pt-3">
+                            <div className="flex flex-col items-center gap-1">
+                              <div className="flex items-center justify-center gap-0.5">
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="outline"
+                                  className="h-9 w-8"
+                                  onClick={() => handleUpdateQty(item, item.quantity - 1)}
+                                >
+                                  <Minus className="h-4 w-4" />
+                                </Button>
+                                <Input
+                                  type="number"
+                                  min={1}
+                                  max={item.maxStock}
+                                  value={item.quantity}
+                                  onChange={(e) => handleUpdateQty(item, Number(e.target.value))}
+                                  className="h-9 w-12 px-1 text-center text-[13px] tabular-nums"
+                                />
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="outline"
+                                  className="h-9 w-8"
+                                  onClick={() => handleUpdateQty(item, item.quantity + 1)}
+                                >
+                                  <Plus className="h-4 w-4" />
+                                </Button>
+                              </div>
                             </div>
                           </TableCell>
 
-                          <TableCell className="w-[82px] whitespace-nowrap text-right tabular-nums">
+                          <TableCell className="w-[82px] whitespace-nowrap text-right tabular-nums align-top pt-3">
                             {formatCurrency(item.unitPrice, cur)}
                           </TableCell>
 
-                          <TableCell className="w-[128px]">
-                            <div className="space-y-1">
+                          <TableCell className="w-[128px] align-top pt-3">
+                            <div>
                               <div className="flex items-center gap-1">
-                              <Input
-                                type="text"
-                                inputMode={
-                                  item.discountType === "PERCENT" ? "numeric" : "decimal"
-                                }
-                                maxLength={
-                                  item.discountType === "PERCENT" ? undefined : 6
-                                }
-                                value={
-                                  productDiscountDrafts[item.sellableKey] ??
-                                  String(item.discountValue || "")
-                                }
-                                aria-invalid={Boolean(productDiscountError)}
-                                onChange={(e) =>
-                                  handleProductDiscountValueChange(item, e.target.value)
-                                }
-                                className={`h-9 w-12 px-1 text-sm tabular-nums ${
-                                  productDiscountError ? "border-destructive" : ""
-                                }`}
-                              />
-                              <Select
-                                value={item.discountType}
-                                onChange={(e) =>
-                                  handleProductDiscountTypeChange(
-                                    item,
-                                    e.target.value as "PERCENT" | "FLAT"
-                                  )
-                                }
-                                className="h-9 w-10 px-1 text-xs"
-                              >
-                                <option value="FLAT">{cur}</option>
-                                <option value="PERCENT">%</option>
-                              </Select>
+                                <Input
+                                  type="text"
+                                  inputMode={productDiscountRule.type === "PERCENT" ? "numeric" : "decimal"}
+                                  maxLength={productDiscountRule.type === "PERCENT" ? 3 : 8}
+                                  value={
+                                    productDiscountDrafts[item.sellableKey] ??
+                                    String(item.discountValue || "")
+                                  }
+                                  disabled={!productDiscountRule.enabled}
+                                  aria-invalid={Boolean(productDiscountError)}
+                                  onChange={(e) =>
+                                    handleProductDiscountValueChange(item, e.target.value)
+                                  }
+                                  className={`h-9 w-16 px-1 text-sm tabular-nums ${
+                                    productDiscountError ? "border-destructive" : ""
+                                  }`}
+                                />
+                                <span className="text-xs text-muted-foreground">
+                                  {productDiscountRule.type === "PERCENT" ? "%" : cur}
+                                </span>
                               </div>
-                              {productDiscountError && (
-                                <p
-                                  role="alert"
-                                  className="max-w-[120px] text-[10px] leading-tight text-destructive"
-                                >
-                                  {productDiscountError}
-                                </p>
-                              )}
+                              <p
+                                role="alert"
+                                className="line-clamp-2 h-8 max-w-[120px] overflow-hidden text-[10px] leading-4 text-destructive"
+                              >
+                                {productDiscountError || " "}
+                              </p>
                             </div>
                           </TableCell>
 
-                          <TableCell className="w-[56px] whitespace-nowrap text-right text-[13px] tabular-nums text-muted-foreground">
+                          <TableCell className="w-[56px] whitespace-nowrap text-right text-[13px] tabular-nums text-muted-foreground align-top pt-3">
                             {item.gstRate}%
                           </TableCell>
 
-                          <TableCell className="w-[108px] whitespace-nowrap text-right font-bold tabular-nums">
+                          <TableCell className="w-[108px] whitespace-nowrap text-right font-bold tabular-nums align-top pt-3">
                             {formatCurrency(lineObj?.lineTotal ?? item.unitPrice * item.quantity, cur)}
                           </TableCell>
 
-                          <TableCell className="w-[42px] !px-2">
+                          <TableCell className="w-[42px] !px-2 align-top pt-3">
                             <button
                               type="button"
                               onClick={() => removeFromCart(item.sellableKey)}
@@ -1038,9 +1171,17 @@ export default function PosBillingPage() {
                 )}
               </div>
 
-              {DATA_MODE === "api" && (!apiStatus || !apiStatus.productCatalogAvailable) ? (
+              {DATA_MODE === "api" && !apiStatus ? (
                 <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                  No catalog products loaded because Member 1&apos;s Product Catalog service (`ProductCatalogPort`) has not been integrated yet.
+                  {apiStatusLoading
+                    ? "Checking POS catalog availability..."
+                    : apiStatusError
+                      ? `Could not load POS catalog status: ${apiStatusError}`
+                      : "POS catalog status is unavailable. Please refresh the terminal."}
+                </div>
+              ) : DATA_MODE === "api" && apiStatus?.productCatalogAvailable === false ? (
+                <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                  No catalog products loaded because the Product Catalog service is currently unavailable.
                 </div>
               ) : filteredProducts.length === 0 ? (
                 <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
@@ -1070,10 +1211,12 @@ export default function PosBillingPage() {
                         <div>
                           <p className="line-clamp-2 text-[15px] font-semibold leading-snug">
                             {item.name}
+                            {item.variantLabel && (
+                              <span className="ml-1 text-xs font-medium text-primary">
+                                - {item.variantLabel}
+                              </span>
+                            )}
                           </p>
-                          {item.variantLabel && (
-                            <p className="mt-0.5 text-xs font-medium text-primary">{item.variantLabel}</p>
-                          )}
                           <p className="mt-1 font-mono text-xs text-muted-foreground">
                             {item.barcode}
                           </p>
@@ -1204,52 +1347,50 @@ export default function PosBillingPage() {
 
               {/* Bill-level Discount */}
               <div className="space-y-2">
-                <Label>Bill Discount (Cashier limit: {settings.cashierMaxDiscountPercent ?? 20}%)</Label>
+                <Label>
+                  Bill Discount (
+                  {!billDiscountRule.enabled
+                    ? "Disabled"
+                    : billDiscountRule.type === "PERCENT"
+                      ? `Maximum ${billDiscountRule.maxPercentage}%`
+                      : `Maximum ${cur}${billDiscountRule.maxFlatAmount}`}
+                  )
+                </Label>
                 <div className="flex gap-2">
                   <Input
                     type="text"
-                    inputMode="decimal"
-                    maxLength={8}
-                    value={billDiscountInput}
+                    inputMode={billDiscountRule.type === "PERCENT" ? "numeric" : "decimal"}
+                    maxLength={billDiscountRule.type === "PERCENT" ? 6 : 8}
+                    value={billDiscountRule.enabled ? billDiscountInput : ""}
+                    disabled={!billDiscountRule.enabled}
                     aria-invalid={Boolean(billDiscountError)}
                     onChange={(e) =>
-                      handleBillDiscountChange(posBillDiscountType, e.target.value)
+                      handleBillDiscountChange(e.target.value)
                     }
                     className={`tabular-nums ${
                       billDiscountError ? "border-destructive" : ""
                     }`}
                   />
-                  <Select
-                    value={posBillDiscountType}
-                    onChange={(e) =>
-                      handleBillDiscountTypeChange(e.target.value as "PERCENT" | "FLAT")
-                    }
-                    className="w-28"
-                  >
-                    <option value="FLAT">{cur} Flat</option>
-                    <option value="PERCENT">% Off</option>
-                  </Select>
+                  <span className="flex w-20 items-center justify-center rounded-md border border-border bg-muted text-sm text-muted-foreground">
+                    {billDiscountRule.enabled
+                      ? billDiscountRule.type === "PERCENT" ? "%" : cur
+                      : "Off"}
+                  </span>
                 </div>
-                {billDiscountError && (
-                  <p role="alert" className="text-xs text-destructive">
-                    {billDiscountError}
-                  </p>
-                )}
+                <p role="alert" className="h-5 overflow-hidden text-xs leading-5 text-destructive">
+                  {billDiscountError || " "}
+                </p>
               </div>
 
               {/* Totals Summary */}
               <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-4 text-[15px] tabular-nums">
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Gross Subtotal</span>
-                  <span>{formatCurrency(totals.grossSubtotal, cur)}</span>
+                  <span className="text-muted-foreground">Taxable Amount</span>
+                  <span>{formatCurrency(totals.taxableTotal, cur)}</span>
                 </div>
                 <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
                   <span>Total Discounts</span>
                   <span>-{formatCurrency(totals.totalDiscount, cur)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Taxable Amount</span>
-                  <span>{formatCurrency(totals.taxableTotal, cur)}</span>
                 </div>
                 {posIsInterState ? (
                   <div className="flex justify-between">
@@ -1265,6 +1406,10 @@ export default function PosBillingPage() {
                     </span>
                   </div>
                 )}
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Gross Subtotal</span>
+                  <span>{formatCurrency(totals.grossSubtotal, cur)}</span>
+                </div>
                 {totals.roundOff !== 0 && (
                   <div className="flex justify-between text-muted-foreground">
                     <span>Round Off</span>

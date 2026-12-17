@@ -12,6 +12,7 @@ import {
   Category,
   Customer,
   CustomerCreditPayment,
+  DEFAULT_DISCOUNT_SETTINGS,
   EntityStatus,
   Expense,
   HeldBill,
@@ -387,7 +388,7 @@ export const usePosStore = create<PosState>()(
 
       posCart: [],
       posCustomerId: null,
-      posBillDiscountType: "FLAT",
+      posBillDiscountType: INITIAL_SETTINGS.discountSettings.overallBill.type,
       posBillDiscountValue: 0,
       posIsInterState: false,
       processedIdempotencyKeys: [],
@@ -799,7 +800,28 @@ export const usePosStore = create<PosState>()(
         if (existingProduct) {
           const totalVariantStock = payload.hasVariants
             ? processedVariants.reduce((sum, v) => sum + v.currentStock, 0)
-            : payload.currentStock ?? existingProduct.currentStock;
+            : payload.openingStock;
+          const stockDifference = totalVariantStock - existingProduct.currentStock;
+          const stockMovement: StockMovement | undefined =
+            !payload.hasVariants && stockDifference !== 0
+              ? {
+                  id: generateId("STK"),
+                  productId: existingProduct.id,
+                  sellableKey: existingProduct.id,
+                  productName: payload.name,
+                  sku: cleanSku,
+                  movementType: "MANUAL_ADJUSTMENT",
+                  previousStock: existingProduct.currentStock,
+                  addedQty: Math.max(stockDifference, 0),
+                  reducedQty: Math.max(-stockDifference, 0),
+                  currentStock: totalVariantStock,
+                  reference: existingProduct.id,
+                  reason: "Opening stock updated from product editor",
+                  userId: user?.id || "SYSTEM",
+                  userName: user?.name || "System",
+                  createdAt: now,
+                }
+              : undefined;
 
           const updated: Product = {
             ...existingProduct,
@@ -810,12 +832,14 @@ export const usePosStore = create<PosState>()(
             variants: processedVariants.map((v) => ({
               ...v,
               productId: existingProduct.id,
+              ...(!payload.hasVariants ? { status: "INACTIVE" as const } : {}),
             })),
             updatedAt: now,
           };
 
           set((s) => ({
             products: s.products.map((p) => (p.id === existingProduct.id ? updated : p)),
+            ...(stockMovement ? { stockMovements: [stockMovement, ...s.stockMovements] } : {}),
           }));
           get().logAudit("PRODUCTS", "PRODUCT_UPDATED", updated.id, `Updated product ${updated.name} (${updated.sku})`);
           return { ok: true, data: updated };
@@ -1134,14 +1158,15 @@ export const usePosStore = create<PosState>()(
         if (!clean) return { ok: false, error: "Scan or enter a barcode" };
 
         const sellables = getSellableItems(get().products);
-        const match = sellables.find(
-          (item) => item.barcode.trim().toUpperCase() === clean && item.status === "ACTIVE"
-        );
+        const match = sellables.find((item) => item.barcode.trim().toUpperCase() === clean);
         if (!match) {
           return {
             ok: false,
-            error: `No active product found for barcode "${rawBarcode.trim()}". Use manual search if authorized.`,
+            error: `Product not found for barcode "${rawBarcode.trim()}".`,
           };
+        }
+        if (match.status !== "ACTIVE") {
+          return { ok: false, error: `${match.name} is inactive and cannot be billed` };
         }
 
         const res = get().addToCartByKey(match.key, 1);
@@ -1200,7 +1225,7 @@ export const usePosStore = create<PosState>()(
             unitPrice: item.sellingPrice,
             mrp: item.mrp,
             purchasePrice: item.purchasePrice,
-            discountType: "FLAT",
+            discountType: get().settings.discountSettings.individualProduct.type,
             discountValue: 0,
             gstRate: item.gstRate,
             maxStock: item.currentStock,
@@ -1240,14 +1265,16 @@ export const usePosStore = create<PosState>()(
         const validationError = validateProductDiscount(
           discountType,
           discountValue,
-          item.unitPrice * item.quantity
+          item.unitPrice * item.quantity,
+          get().settings.discountSettings.individualProduct
         );
         if (validationError) return { ok: false, error: validationError };
 
+        const configuredType = get().settings.discountSettings.individualProduct.type;
         set((s) => ({
           posCart: s.posCart.map((c) =>
             c.sellableKey === sellableKey
-              ? { ...c, discountType, discountValue }
+              ? { ...c, discountType: configuredType, discountValue }
               : c
           ),
         }));
@@ -1261,10 +1288,11 @@ export const usePosStore = create<PosState>()(
       },
 
       clearCart: () => {
+        const discountType = get().settings.discountSettings.overallBill.type;
         set({
           posCart: [],
           posCustomerId: null,
-          posBillDiscountType: "FLAT",
+          posBillDiscountType: discountType,
           posBillDiscountValue: 0,
           posIsInterState: false,
         });
@@ -1277,14 +1305,16 @@ export const usePosStore = create<PosState>()(
           state.posCart,
           "FLAT",
           0,
-          state.posIsInterState
+          state.posIsInterState,
+          state.settings.discountSettings
         );
         const eligibleSubtotal =
           preDiscountTotals.grossSubtotal - preDiscountTotals.itemDiscountsTotal;
-        const validationError = validateBillDiscount(type, value, eligibleSubtotal);
+        const rule = state.settings.discountSettings.overallBill;
+        const validationError = validateBillDiscount(type, value, eligibleSubtotal, rule);
         if (validationError) return { ok: false, error: validationError };
 
-        set({ posBillDiscountType: type, posBillDiscountValue: value });
+        set({ posBillDiscountType: rule.type, posBillDiscountValue: value });
         return { ok: true };
       },
       setPosInterState: (interState) => set({ posIsInterState: interState }),
@@ -1296,13 +1326,14 @@ export const usePosStore = create<PosState>()(
         }
         const user = state.getCurrentUser();
         const customer = state.customers.find((c) => c.id === state.posCustomerId);
+        const discountType = state.settings.discountSettings.overallBill.type;
         const held: HeldBill = {
           id: generateId("HOLD"),
           label: label?.trim() || `Bill #${state.heldBills.length + 1}`,
           customerId: customer?.id,
           customerName: customer?.name || "Walk-in Customer",
           items: state.posCart,
-          billDiscountType: state.posBillDiscountType,
+          billDiscountType: discountType,
           billDiscountValue: state.posBillDiscountValue,
           isInterState: state.posIsInterState,
           notes,
@@ -1315,7 +1346,7 @@ export const usePosStore = create<PosState>()(
           heldBills: [held, ...s.heldBills],
           posCart: [],
           posCustomerId: null,
-          posBillDiscountType: "FLAT",
+          posBillDiscountType: discountType,
           posBillDiscountValue: 0,
           posIsInterState: false,
         }));
@@ -1329,11 +1360,50 @@ export const usePosStore = create<PosState>()(
         if (get().posCart.length > 0) {
           return { ok: false, error: "Clear or hold the current active cart before resuming another bill" };
         }
+        const state = get();
+        const productRule = state.settings.discountSettings.individualProduct;
+        const resumedItems = held.items.map((item) => {
+          const canKeepDiscount =
+            productRule.enabled &&
+            item.discountType === productRule.type &&
+            !validateProductDiscount(
+              productRule.type,
+              item.discountValue,
+              item.unitPrice * item.quantity,
+              productRule
+            );
+          return {
+            ...item,
+            discountType: productRule.type,
+            discountValue: canKeepDiscount ? item.discountValue : 0,
+          };
+        });
+        const billRule = state.settings.discountSettings.overallBill;
+        const preBillDiscountTotals = calculateCartTotals(
+          resumedItems,
+          billRule.type,
+          0,
+          state.posIsInterState,
+          state.settings.discountSettings
+        );
+        const eligibleSubtotal =
+          preBillDiscountTotals.grossSubtotal - preBillDiscountTotals.itemDiscountsTotal;
+        const billDiscountValue =
+          billRule.enabled &&
+          held.billDiscountType === billRule.type &&
+          !validateBillDiscount(
+            billRule.type,
+            held.billDiscountValue,
+            eligibleSubtotal,
+            billRule
+          )
+            ? held.billDiscountValue
+            : 0;
         set((s) => ({
-          posCart: held.items,
+          posCart: resumedItems,
           posCustomerId: held.customerId || null,
-          posBillDiscountType: held.billDiscountType,
-          posBillDiscountValue: held.billDiscountValue,
+          posBillDiscountType: billRule.type,
+          posBillDiscountValue: billDiscountValue,
           posIsInterState: held.isInterState,
           heldBills: s.heldBills.filter((h) => h.id !== heldId),
         }));
@@ -1378,7 +1448,8 @@ export const usePosStore = create<PosState>()(
           const discountError = validateProductDiscount(
             cartItem.discountType,
             cartItem.discountValue,
-            cartItem.unitPrice * cartItem.quantity
+            cartItem.unitPrice * cartItem.quantity,
+            state.settings.discountSettings.individualProduct
           );
           if (discountError) {
             return { ok: false, error: `${cartItem.name}: ${discountError}` };
@@ -1389,12 +1460,14 @@ export const usePosStore = create<PosState>()(
           state.posCart,
           "FLAT",
           0,
-          state.posIsInterState
+          state.posIsInterState,
+          state.settings.discountSettings
         );
         const billDiscountError = validateBillDiscount(
           state.posBillDiscountType,
           state.posBillDiscountValue,
-          preDiscountTotals.grossSubtotal - preDiscountTotals.itemDiscountsTotal
+          preDiscountTotals.grossSubtotal - preDiscountTotals.itemDiscountsTotal,
+          state.settings.discountSettings.overallBill
         );
         if (billDiscountError) {
           return { ok: false, error: billDiscountError };
@@ -1404,7 +1477,8 @@ export const usePosStore = create<PosState>()(
           state.posCart,
           state.posBillDiscountType,
           state.posBillDiscountValue,
-          state.posIsInterState
+          state.posIsInterState,
+          state.settings.discountSettings
         );
 
         const customer = state.customers.find((c) => c.id === state.posCustomerId);
@@ -1528,7 +1602,7 @@ export const usePosStore = create<PosState>()(
           },
           posCart: [],
           posCustomerId: null,
-          posBillDiscountType: "FLAT",
+          posBillDiscountType: s.settings.discountSettings.overallBill.type,
           posBillDiscountValue: 0,
           posIsInterState: false,
           processedIdempotencyKeys: [...s.processedIdempotencyKeys, idempotencyKey].slice(-100),
@@ -1837,12 +1911,14 @@ export const usePosStore = create<PosState>()(
           return { ok: false, error: "Add at least one product to the purchase entry" };
         }
 
+        const normalizedSupplierInvoiceNumber = supplierInvoiceNumber.trim().toLowerCase();
+        const isGeneratedSupplierInvoiceNumber =
+          /^sin\/\d{2}-\d{2}\/\d+$/i.test(supplierInvoiceNumber.trim());
         const dupInvoice = state.purchases.find(
           (p) =>
-            p.supplierId === supplierId &&
-            p.supplierInvoiceNumber.trim().toLowerCase() ===
-              supplierInvoiceNumber.trim().toLowerCase() &&
-            p.id !== id
+            p.supplierInvoiceNumber.trim().toLowerCase() === normalizedSupplierInvoiceNumber &&
+            p.id !== id &&
+            (isGeneratedSupplierInvoiceNumber || p.supplierId === supplierId)
         );
         if (dupInvoice) {
           return {
@@ -2394,7 +2470,20 @@ export const usePosStore = create<PosState>()(
             expenses: d.expenses || [],
             printJobs: d.printJobs || [],
             auditLogs: d.auditLogs || [],
-            settings: d.settings,
+            settings: {
+              ...INITIAL_SETTINGS,
+              ...d.settings,
+              discountSettings: {
+                individualProduct: {
+                  ...DEFAULT_DISCOUNT_SETTINGS.individualProduct,
+                  ...d.settings.discountSettings?.individualProduct,
+                },
+                overallBill: {
+                  ...DEFAULT_DISCOUNT_SETTINGS.overallBill,
+                  ...d.settings.discountSettings?.overallBill,
+                },
+              },
+            },
           });
           get().logAudit("SETTINGS", "BACKUP_RESTORED", "SNAPSHOT", "Restored store data from backup snapshot");
           return { ok: true };
@@ -2426,7 +2515,7 @@ export const usePosStore = create<PosState>()(
           settings: INITIAL_SETTINGS,
           posCart: [],
           posCustomerId: null,
-          posBillDiscountType: "FLAT",
+          posBillDiscountType: INITIAL_SETTINGS.discountSettings.overallBill.type,
           posBillDiscountValue: 0,
           posIsInterState: false,
           processedIdempotencyKeys: [],
@@ -2463,6 +2552,28 @@ export const usePosStore = create<PosState>()(
         posBillDiscountValue: state.posBillDiscountValue,
         posIsInterState: state.posIsInterState,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState ?? {}) as Partial<PosState>;
+        const persistedSettings = persisted.settings ?? currentState.settings;
+        return {
+          ...currentState,
+          ...persisted,
+          settings: {
+            ...currentState.settings,
+            ...persistedSettings,
+            discountSettings: {
+              individualProduct: {
+                ...DEFAULT_DISCOUNT_SETTINGS.individualProduct,
+                ...persistedSettings.discountSettings?.individualProduct,
+              },
+              overallBill: {
+                ...DEFAULT_DISCOUNT_SETTINGS.overallBill,
+                ...persistedSettings.discountSettings?.overallBill,
+              },
+            },
+          },
+        };
+      },
     }
   )
 );

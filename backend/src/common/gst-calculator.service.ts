@@ -7,6 +7,7 @@ import {
   scalePaise,
   toPaise,
 } from './money.util';
+import { DiscountSettings } from '../settings/discount-settings';
 
 export interface GstLineInput {
   sellableKey: string;
@@ -67,9 +68,6 @@ export interface CalculatedSaleTotals {
   grandTotalPaise: number;
 }
 
-export const MAX_PRODUCT_DISCOUNT_PERCENT = 99;
-export const MAX_PRODUCT_DISCOUNT_FLAT = 50;
-
 @Injectable()
 export class GstCalculatorService {
   /**
@@ -81,15 +79,11 @@ export class GstCalculatorService {
     billDiscountType: 'PERCENT' | 'FLAT';
     billDiscountValue: number;
     isInterState: boolean;
-    maxBillDiscountPercent?: number;
-    allowRestrictedDiscounts?: boolean;
+    discountSettings: DiscountSettings;
   }): CalculatedSaleTotals {
     if (!params.items.length) {
       throw new BadRequestException('At least one line item is required');
     }
-
-    const maxBillPercent = params.maxBillDiscountPercent ?? 20;
-    const allowRestricted = Boolean(params.allowRestrictedDiscounts);
 
     let grossSubtotalPaise = 0;
     let itemDiscountsTotalPaise = 0;
@@ -111,28 +105,44 @@ export class GstCalculatorService {
       const unitPricePaise = toPaise(item.unitPrice);
       const purchasePricePaise = toPaise(item.purchasePrice ?? 0);
       const lineGrossPaise = multiplyPriceByQty(unitPricePaise, item.quantity);
+      const productDiscount = params.discountSettings.individualProduct;
+      if (!productDiscount.enabled && item.discountValue > 0) {
+        throw new BadRequestException('Individual product discounts are disabled');
+      }
+      if (item.discountValue > 0 && item.discountType !== productDiscount.type) {
+        throw new BadRequestException(
+          `Individual product discount type must be ${productDiscount.type}`,
+        );
+      }
 
       let itemDiscountPaise = 0;
       let discountValuePaise = 0;
 
-      if (item.discountType === 'PERCENT') {
-        if (!allowRestricted && (!Number.isInteger(item.discountValue) || item.discountValue > MAX_PRODUCT_DISCOUNT_PERCENT)) {
-          throw new BadRequestException(`Product discount percent must be 0..${MAX_PRODUCT_DISCOUNT_PERCENT}%`);
+      if (productDiscount.type === 'PERCENT') {
+        if (!Number.isInteger(item.discountValue)) {
+          throw new BadRequestException('Product discount percent must be a whole number');
         }
-        if (item.discountValue > 100) {
-          throw new BadRequestException('Product discount percent cannot exceed 100%');
+        if (item.discountValue > productDiscount.maxPercentage) {
+          throw new BadRequestException(
+            `Maximum individual discount is ${productDiscount.maxPercentage}%`,
+          );
         }
         discountValuePaise = toPaise(item.discountValue);
         itemDiscountPaise = scalePaise(lineGrossPaise, item.discountValue, 100);
       } else {
-        if (!allowRestricted && item.discountValue > MAX_PRODUCT_DISCOUNT_FLAT) {
-          throw new BadRequestException(`Cashier flat product discount cannot exceed ₹${MAX_PRODUCT_DISCOUNT_FLAT}`);
+        if (item.discountValue > productDiscount.maxFlatAmount) {
+          throw new BadRequestException(
+            `Maximum individual flat discount is ₹${formatMoney(toPaise(productDiscount.maxFlatAmount))}`,
+          );
         }
         discountValuePaise = toPaise(item.discountValue);
-        itemDiscountPaise = Math.min(lineGrossPaise, discountValuePaise);
+        if (discountValuePaise > lineGrossPaise) {
+          throw new BadRequestException('Individual flat discount cannot exceed the product amount');
+        }
+        itemDiscountPaise = discountValuePaise;
       }
 
-      itemDiscountPaise = Math.min(lineGrossPaise, Math.max(0, itemDiscountPaise));
+      itemDiscountPaise = Math.max(0, itemDiscountPaise);
       const netAfterItemPaise = lineGrossPaise - itemDiscountPaise;
 
       grossSubtotalPaise += lineGrossPaise;
@@ -155,28 +165,29 @@ export class GstCalculatorService {
     }
 
     let billDiscountAmountPaise = 0;
-    if (params.billDiscountType === 'PERCENT') {
-      if (params.billDiscountValue > 100) {
-        throw new BadRequestException('Bill discount percent cannot exceed 100%');
-      }
-      if (!allowRestricted && params.billDiscountValue > maxBillPercent) {
+    const billDiscount = params.discountSettings.overallBill;
+    if (!billDiscount.enabled && params.billDiscountValue > 0) {
+      throw new BadRequestException('Overall bill discounts are disabled');
+    }
+    if (params.billDiscountValue > 0 && params.billDiscountType !== billDiscount.type) {
+      throw new BadRequestException(`Bill discount type must be ${billDiscount.type}`);
+    }
+    if (billDiscount.type === 'PERCENT') {
+      if (params.billDiscountValue > billDiscount.maxPercentage) {
         throw new BadRequestException(
-          `Bill discount of ${params.billDiscountValue}% exceeds cashier limit (${maxBillPercent}%). Manager authorization required.`,
+          `Maximum bill discount is ${billDiscount.maxPercentage}%`,
         );
       }
       billDiscountAmountPaise = scalePaise(subtotalAfterItemDiscountsPaise, params.billDiscountValue, 100);
     } else {
       const requestedFlatPaise = toPaise(params.billDiscountValue);
+      if (params.billDiscountValue > billDiscount.maxFlatAmount) {
+        throw new BadRequestException(
+          `Maximum bill flat discount is ₹${formatMoney(toPaise(billDiscount.maxFlatAmount))}`,
+        );
+      }
       if (requestedFlatPaise > subtotalAfterItemDiscountsPaise) {
         throw new BadRequestException('Bill discount cannot exceed eligible subtotal');
-      }
-      if (!allowRestricted && subtotalAfterItemDiscountsPaise > 0) {
-        const effectivePercent = (requestedFlatPaise * 100) / subtotalAfterItemDiscountsPaise;
-        if (effectivePercent > maxBillPercent) {
-          throw new BadRequestException(
-            `Flat bill discount exceeds cashier limit (${maxBillPercent}%). Manager authorization required.`,
-          );
-        }
       }
       billDiscountAmountPaise = requestedFlatPaise;
     }
@@ -238,7 +249,7 @@ export class GstCalculatorService {
         quantity: entry.item.quantity,
         unitPricePaise: entry.unitPricePaise,
         purchasePricePaise: entry.purchasePricePaise,
-        discountType: entry.item.discountType,
+        discountType: params.discountSettings.individualProduct.type,
         discountValuePaise: entry.discountValuePaise,
         itemDiscountPaise: entry.itemDiscountPaise,
         billDiscountSharePaise,

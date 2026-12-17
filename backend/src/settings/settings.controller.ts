@@ -1,6 +1,11 @@
 import { Body, Controller, Get, Patch, Req } from '@nestjs/common';
 import { SettingsService } from './settings.service';
-import { UpdateGstConfigDto, UpdateStoreSettingsDto } from './dto/update-settings.dto';
+import {
+  UpdateDiscountSettingsDto,
+  UpdateGstConfigDto,
+  UpdateStoreSettingsDto,
+} from './dto/update-settings.dto';
+import { Public } from '../auth/public.decorator';
 import {
   assertPermission,
   extractCorrelationId,
@@ -11,9 +16,32 @@ import type { AuthenticatedRequest } from '../common/permissions.guard';
 export class SettingsController {
   constructor(private readonly settings: SettingsService) {}
 
+  @Public()
+  @Get('public')
+  async getPublicBranding() {
+    return { success: true, data: await this.settings.getPublicBranding() };
+  }
+
   @Get()
   async getSettings() {
     return { success: true, data: await this.settings.getSettings() };
+  }
+
+  @Get('discounts')
+  async getDiscountSettings(@Req() req: AuthenticatedRequest) {
+    return { success: true, data: await this.settings.getDiscountSettingsAccess(req.user) };
+  }
+
+  @Patch('discounts')
+  async updateDiscountSettings(
+    @Body() dto: UpdateDiscountSettingsDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    assertPermission(req.user, 'settings.manage');
+    return {
+      success: true,
+      data: await this.settings.updateDiscountSettings(dto, req.user, extractCorrelationId(req)),
+    };
   }
 
   @Patch()

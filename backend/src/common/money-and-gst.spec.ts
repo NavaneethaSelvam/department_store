@@ -8,6 +8,7 @@ import {
   toPaise,
 } from './money.util';
 import { GstCalculatorService } from './gst-calculator.service';
+import { DEFAULT_DISCOUNT_SETTINGS, DiscountSettings } from '../settings/discount-settings';
 
 describe('Money & GST Calculator (decimal-safe paise arithmetic)', () => {
   const gst = new GstCalculatorService();
@@ -45,8 +46,8 @@ describe('Money & GST Calculator (decimal-safe paise arithmetic)', () => {
           unitPrice: 500,
           purchasePrice: 400,
           gstRate: 5,
-          discountType: 'FLAT',
-          discountValue: 50,
+          discountType: 'PERCENT',
+          discountValue: 5,
         },
         {
           sellableKey: 'PROD-2',
@@ -66,8 +67,7 @@ describe('Money & GST Calculator (decimal-safe paise arithmetic)', () => {
       billDiscountType: 'PERCENT',
       billDiscountValue: 10,
       isInterState: false,
-      maxBillDiscountPercent: 20,
-      allowRestrictedDiscounts: false,
+      discountSettings: DEFAULT_DISCOUNT_SETTINGS,
     });
 
     // Gross = 1000 + 1000 = 2000. Item disc = 50 + 100 = 150. Eligible = 1850.
@@ -103,6 +103,7 @@ describe('Money & GST Calculator (decimal-safe paise arithmetic)', () => {
       billDiscountType: 'FLAT',
       billDiscountValue: 0,
       isInterState: true,
+      discountSettings: DEFAULT_DISCOUNT_SETTINGS,
     });
 
     // 590 inclusive @ 18% => taxable = 500, IGST = 90
@@ -113,7 +114,7 @@ describe('Money & GST Calculator (decimal-safe paise arithmetic)', () => {
     expect(totals.grandTotalPaise).toBe(59000);
   });
 
-  it('enforces cashier discount limits unless restricted discount permission is granted', () => {
+  it('enforces saved discounts for all users without permission-based overrides', () => {
     const baseItem = {
       sellableKey: 'PROD-1',
       productId: 'PROD-1',
@@ -125,7 +126,7 @@ describe('Money & GST Calculator (decimal-safe paise arithmetic)', () => {
       unitPrice: 100,
       purchasePrice: 80,
       gstRate: 0,
-      discountType: 'FLAT' as const,
+      discountType: 'PERCENT' as const,
       discountValue: 0,
     };
 
@@ -133,22 +134,89 @@ describe('Money & GST Calculator (decimal-safe paise arithmetic)', () => {
       gst.calculateSale({
         items: [baseItem],
         billDiscountType: 'PERCENT',
-        billDiscountValue: 25,
+      billDiscountValue: 21,
         isInterState: false,
-        maxBillDiscountPercent: 20,
-        allowRestrictedDiscounts: false,
+      discountSettings: DEFAULT_DISCOUNT_SETTINGS,
       }),
-    ).toThrow(BadRequestException);
+    ).toThrow('Maximum bill discount is 20%');
+  });
 
-    const managerSale = gst.calculateSale({
-      items: [baseItem],
-      billDiscountType: 'PERCENT',
-      billDiscountValue: 25,
+  it.each([
+    ['PERCENT', 'PERCENT', 10, 20, 720],
+    ['PERCENT', 'FLAT', 10, 100, 800],
+    ['FLAT', 'PERCENT', 50, 20, 760],
+    ['FLAT', 'FLAT', 50, 100, 850],
+  ] as const)(
+    'calculates independent %s individual and %s bill discounts',
+    (individualType, billType, individualValue, billValue, expectedTotal) => {
+    const settings: DiscountSettings = {
+      individualProduct: {
+        ...DEFAULT_DISCOUNT_SETTINGS.individualProduct,
+        type: individualType,
+      },
+      overallBill: {
+        ...DEFAULT_DISCOUNT_SETTINGS.overallBill,
+        type: billType,
+      },
+    };
+    const sale = gst.calculateSale({
+      items: [
+        {
+          sellableKey: 'PROD-1',
+          productId: 'PROD-1',
+          productName: 'Milk',
+          sku: 'MLK-1',
+          hsnCode: '0401',
+          unit: 'pkt',
+          quantity: 1,
+          unitPrice: 1000,
+          purchasePrice: 800,
+          gstRate: 0,
+          discountType: individualType,
+          discountValue: individualValue,
+        },
+      ],
+      billDiscountType: billType,
+      billDiscountValue: billValue,
       isInterState: false,
-      maxBillDiscountPercent: 20,
-      allowRestrictedDiscounts: true,
+      discountSettings: settings,
     });
-    expect(managerSale.grandTotalPaise).toBe(15000);
+
+    expect(sale.grandTotalPaise).toBe(expectedTotal * 100);
+    },
+  );
+
+  it('rejects discounts disabled in saved settings', () => {
+    const disabledSettings: DiscountSettings = {
+    individualProduct: {
+      ...DEFAULT_DISCOUNT_SETTINGS.individualProduct,
+      enabled: false,
+    },
+    overallBill: DEFAULT_DISCOUNT_SETTINGS.overallBill,
+    };
+
+    expect(() =>
+    gst.calculateSale({
+      items: [{
+        sellableKey: 'PROD-1',
+        productId: 'PROD-1',
+        productName: 'Milk',
+        sku: 'MLK-1',
+        hsnCode: '0401',
+        unit: 'pkt',
+        quantity: 1,
+        unitPrice: 100,
+        purchasePrice: 80,
+        gstRate: 0,
+        discountType: 'PERCENT',
+        discountValue: 1,
+      }],
+      billDiscountType: 'PERCENT',
+      billDiscountValue: 0,
+      isInterState: false,
+      discountSettings: disabledSettings,
+    }),
+    ).toThrow('Individual product discounts are disabled');
   });
 
   it('calculates pro-rata line return refund and tax reversal accurately', () => {

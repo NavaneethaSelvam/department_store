@@ -22,7 +22,7 @@ const TONE_MAP = {
 
 export function StatCard({ title, value, subtitle, icon, tone = "blue", href }: StatCardProps) {
   const inner = (
-    <Card className={cn("p-5 transition-shadow", href && "hover:shadow-md cursor-pointer")}>
+    <Card className={cn("h-full p-5 transition-shadow", href && "hover:shadow-md cursor-pointer")}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-[15px] font-medium text-muted-foreground">{title}</p>

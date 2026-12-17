@@ -65,12 +65,16 @@ export function downloadInvoicePdf(
 ): void {
   const doc = new jsPDF();
   const cur = "Rs.";
+  const headerTextX = store.storeLogoUrl?.startsWith("data:image/jpeg;base64,") ? 42 : 14;
 
   doc.setFontSize(16);
-  doc.text(store.storeName, 14, 16);
+  if (headerTextX !== 14 && store.storeLogoUrl) {
+    doc.addImage(store.storeLogoUrl, "JPEG", 14, 8, 24, 24);
+  }
+  doc.text(store.storeName, headerTextX, 16);
   doc.setFontSize(9);
-  doc.text(store.storeAddress, 14, 22);
-  doc.text(`Phone: ${store.storePhone} | GSTIN: ${store.gstin}`, 14, 27);
+  doc.text(store.storeAddress, headerTextX, 22);
+  doc.text(`Phone: ${store.storePhone} | GSTIN: ${store.gstin}`, headerTextX, 27);
 
   doc.setFontSize(13);
   doc.text(isDuplicate ? "TAX INVOICE (DUPLICATE COPY)" : "TAX INVOICE", 196, 16, {
@@ -114,9 +118,11 @@ export function downloadInvoicePdf(
     ],
     body: invoice.items.map((item, i) => [
       i + 1,
-      item.variantLabel ? `${item.name} (${item.variantLabel})` : item.name,
+      `${item.variantLabel ? `${item.name} - ${item.variantLabel}` : item.name}${
+        item.returnedQty > 0 ? ` (Returned: ${item.returnedQty})` : ""
+      }`,
       item.hsnCode,
-      `${item.quantity} ${item.unit}`,
+      item.quantity,
       formatCurrency(item.unitPrice, cur),
       formatCurrency(item.itemDiscountAmount, cur),
       formatCurrency(item.taxableAmount, cur),
@@ -133,17 +139,14 @@ export function downloadInvoicePdf(
   const finalY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
 
   doc.setFontSize(9);
-  doc.text(`Gross Subtotal: ${formatCurrency(invoice.grossSubtotal, cur)}`, 196, finalY, {
+  doc.text(`Taxable Amount: ${formatCurrency(invoice.taxableTotal, cur)}`, 196, finalY, {
     align: "right",
   });
   doc.text(`Total Discount: -${formatCurrency(invoice.totalDiscount, cur)}`, 196, finalY + 5, {
     align: "right",
   });
-  doc.text(`Taxable Value: ${formatCurrency(invoice.taxableTotal, cur)}`, 196, finalY + 10, {
-    align: "right",
-  });
   if (invoice.isInterState) {
-    doc.text(`IGST: ${formatCurrency(invoice.igstTotal, cur)}`, 196, finalY + 15, {
+    doc.text(`IGST: ${formatCurrency(invoice.igstTotal, cur)}`, 196, finalY + 10, {
       align: "right",
     });
   } else {
@@ -153,10 +156,14 @@ export function downloadInvoicePdf(
         cur
       )}`,
       196,
-      finalY + 15,
+      finalY + 10,
       { align: "right" }
     );
   }
+  doc.setFontSize(9);
+  doc.text(`Gross Subtotal: ${formatCurrency(invoice.grossSubtotal, cur)}`, 196, finalY + 15, {
+    align: "right",
+  });
   doc.setFontSize(12);
   doc.text(`Grand Total: ${formatCurrency(invoice.grandTotal, cur)}`, 196, finalY + 23, {
     align: "right",

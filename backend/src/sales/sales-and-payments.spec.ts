@@ -223,7 +223,7 @@ describe('SalesService, PaymentsService & Member 1 Integration Contracts', () =>
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('generates a valid GST PDF buffer with invoice header & line details', () => {
+  it('generates a valid GST PDF with invoice details and the configured store logo', () => {
     const buf = buildGstInvoicePdfBuffer({
       invoiceNumber: 'INV-01001',
       createdAt: '2026-12-12T10:00:00.000Z',
@@ -235,6 +235,7 @@ describe('SalesService, PaymentsService & Member 1 Integration Contracts', () =>
       storeGstin: '33AABCU9603R1ZM',
       storeState: 'Tamil Nadu',
       storeStateCode: '33',
+      storeLogoUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8qqKKKAP/2Q==',
       invoiceFooter: 'Thank you!',
       cashierName: 'Ananya',
       customerName: 'Retail Walk-in',
@@ -242,6 +243,7 @@ describe('SalesService, PaymentsService & Member 1 Integration Contracts', () =>
       items: [
         {
           name: 'Atta 5kg',
+          variantLabel: '5 kg',
           sku: 'ATTA-5',
           hsnCode: '1101',
           quantity: 1,
@@ -272,6 +274,64 @@ describe('SalesService, PaymentsService & Member 1 Integration Contracts', () =>
     expect(text.startsWith('%PDF-1.4')).toBe(true);
     expect(text).toContain('INV-01001');
     expect(text).toContain('DUPLICATE');
+    expect(text).toContain('Atta 5kg - 5 kg');
+    const itemLine = text.split('\n').find((line) => line.includes('Atta 5kg'));
+    expect(itemLine).toContain('1   250.00');
+    expect(text).toContain('/Subtype /Image');
+    expect(text).toContain('/Im1 Do');
     expect(text).toContain('%%EOF');
+  });
+
+  it('shows returned invoice quantity and excludes its value from the PDF total', () => {
+    const buf = buildGstInvoicePdfBuffer({
+      invoiceNumber: 'INV-RETURNED',
+      createdAt: '2026-12-12T10:00:00.000Z',
+      status: 'RETURNED',
+      isDuplicate: false,
+      reprintCount: 0,
+      storeName: 'Durozen Store',
+      storeAddress: 'Namakkal',
+      storeGstin: '33AABCU9603R1ZM',
+      storeState: 'Tamil Nadu',
+      storeStateCode: '33',
+      invoiceFooter: 'Thank you!',
+      cashierName: 'Ananya',
+      customerName: 'Retail Walk-in',
+      isInterState: false,
+      items: [
+        {
+          name: 'Returned item',
+          sku: 'RET-1',
+          hsnCode: '1001',
+          quantity: 1,
+          returnedQty: 1,
+          unit: 'piece',
+          unitPrice: 100,
+          itemDiscountAmount: 0,
+          taxableAmount: 90.91,
+          gstRate: 10,
+          cgstAmount: 4.55,
+          sgstAmount: 4.54,
+          igstAmount: 0,
+          lineTotal: 100,
+        },
+      ],
+      grossSubtotal: 100,
+      totalDiscount: 0,
+      taxableTotal: 90.91,
+      cgstTotal: 4.55,
+      sgstTotal: 4.54,
+      igstTotal: 0,
+      roundOff: 0,
+      grandTotal: 100,
+      paymentMethod: 'CASH',
+      paymentStatus: 'PAID',
+    });
+
+    const text = buf.toString('latin1');
+    expect(text).toContain('Returned item');
+    expect(text).toContain('0 RET:1');
+    expect(text).toContain('Taxable Amount: Rs. 0.00');
+    expect(text).toContain('GRAND TOTAL:    Rs. 0.00');
   });
 });

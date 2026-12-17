@@ -109,6 +109,32 @@ export class ProductVariantInputDto {
   @IsString()
   weight?: string;
 
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
+  individualWeight!: number;
+
+  @IsOptional()
+  @IsString()
+  unit?: string;
+
+  @IsOptional()
+  @IsString()
+  weightUnit?: string;
+
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  gstRate?: number;
+
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0)
+  packQuantity?: number;
+
   @IsOptional()
   @IsString()
   color?: string;
@@ -139,9 +165,9 @@ export class ProductVariantInputDto {
   currentStock?: number;
 
   @Type(() => Number)
+  @IsOptional()
   @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0)
-  @IsOptional()
   minStock?: number;
 
   @IsOptional()
@@ -198,14 +224,25 @@ export class ProductDto {
   mrp!: number;
 
   @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
+  individualWeight?: number;
+
+  @Type(() => Number)
+  @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(100)
-  gstRate!: number;
+  gstRate?: number;
 
   @IsString()
   @IsNotEmpty()
   unit!: string;
+
+  @IsOptional()
+  @IsString()
+  weightUnit?: string;
 
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 3 })
@@ -303,6 +340,12 @@ export class UpdateProductDto {
 
   @Type(() => Number)
   @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
+  individualWeight?: number;
+
+  @Type(() => Number)
+  @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(100)
@@ -311,6 +354,16 @@ export class UpdateProductDto {
   @IsOptional()
   @IsString()
   unit?: string;
+
+  @IsOptional()
+  @IsString()
+  weightUnit?: string;
+
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0)
+  openingStock?: number;
 
   @Type(() => Number)
   @IsOptional()
@@ -366,6 +419,32 @@ export class VariantDto {
   @IsString()
   weight?: string;
 
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
+  individualWeight!: number;
+
+  @IsOptional()
+  @IsString()
+  unit?: string;
+
+  @IsOptional()
+  @IsString()
+  weightUnit?: string;
+
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(100)
+  gstRate?: number;
+
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0)
+  packQuantity?: number;
+
   @IsOptional()
   @IsString()
   color?: string;
@@ -396,9 +475,9 @@ export class VariantDto {
   currentStock?: number;
 
   @Type(() => Number)
+  @IsOptional()
   @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0)
-  @IsOptional()
   minStock?: number;
 
   @IsOptional()

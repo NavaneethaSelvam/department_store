@@ -54,6 +54,7 @@ export default function StockAdjustmentsPage() {
     () =>
       stockMovements
         .filter((m) =>
+          m &&
           ["MANUAL_ADJUSTMENT", "DAMAGED_ENTRY", "EXPIRED_ENTRY"].includes(m.movementType)
         )
         .slice(0, 10),
@@ -62,19 +63,12 @@ export default function StockAdjustmentsPage() {
 
   const onSubmit = async (values: AdjForm) => {
     if (DATA_MODE === "api") {
-      const typeMap = {
-        ADD: "INCREASE",
-        REDUCE: "DECREASE",
-        DAMAGED: "DAMAGED",
-        EXPIRED: "EXPIRED",
-      } as const;
       try {
         const res = await apiRegistry.inventory.adjust({
           sellableKey: values.sellableKey,
-          type: typeMap[values.adjustmentType],
+          adjustmentType: values.adjustmentType,
           quantity: Number(values.quantity),
           reason: values.reason.trim(),
-          idempotencyKey: `ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         });
         usePosStore.setState((state) => ({
           stockMovements: [res.movement, ...state.stockMovements],

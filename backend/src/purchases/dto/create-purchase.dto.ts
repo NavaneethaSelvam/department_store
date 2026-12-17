@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsNotEmpty,
   IsNumber,
@@ -55,9 +56,13 @@ export class CreatePurchaseDto {
   supplierId!: string;
 
   @IsString()
-  @IsNotEmpty()
+  @IsOptional()
   @MaxLength(120)
-  supplierInvoiceNumber!: string;
+  supplierInvoiceNumber?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  generateSupplierInvoiceNumber?: boolean;
 
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   purchaseDate!: string;

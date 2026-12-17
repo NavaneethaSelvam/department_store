@@ -96,25 +96,116 @@ export class InventoryService implements InventoryPort {
     return sellableKey;
   }
 
+  async setSellableStock(
+    manager: EntityManager,
+    params: {
+      productId: string;
+      variantId?: string | null;
+      quantity: number;
+      actor?: JwtPayload;
+      reference?: string;
+      correlationId?: string;
+    },
+  ): Promise<void> {
+    const quantity = Number(params.quantity);
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      throw new BadRequestException('Opening stock cannot be negative');
+    }
+
+    const sellableKey = await this.ensureStockRecord(manager, {
+      productId: params.productId,
+      variantId: params.variantId,
+      openingStock: 0,
+      actor: params.actor,
+      reference: params.reference,
+    });
+    const rows = await manager.query(
+      'SELECT * FROM inventory_stock WHERE sellable_key = $1 FOR UPDATE',
+      [sellableKey],
+    );
+    const stockRow = rows[0];
+    if (!stockRow) {
+      throw new NotFoundException(`Stock record not found for ${sellableKey}`);
+    }
+
+    const previousStock = Number(stockRow.current_stock);
+    if (previousStock === quantity) return;
+
+    const addedQty = Math.max(quantity - previousStock, 0);
+    const reducedQty = Math.max(previousStock - quantity, 0);
+    const reason = 'Opening stock updated from product editor';
+    const actorName = params.actor?.sub
+      ? await this.lookupUserName(manager, params.actor.sub)
+      : 'System';
+
+    await manager.query(
+      `UPDATE inventory_stock SET current_stock = $1, updated_at = now()
+       WHERE sellable_key = $2`,
+      [quantity, sellableKey],
+    );
+    await manager.query(
+      `INSERT INTO stock_movements (
+         id, sellable_key, product_id, variant_id, movement_type, previous_stock,
+         added_qty, reduced_qty, current_stock, reference, reason, user_id, user_name
+       ) VALUES ($1,$2,$3,$4,'MANUAL_ADJUSTMENT',$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [
+        `MOV-${randomUUID()}`,
+        sellableKey,
+        params.productId,
+        params.variantId ?? null,
+        previousStock,
+        addedQty,
+        reducedQty,
+        quantity,
+        params.reference ?? sellableKey,
+        reason,
+        params.actor?.sub ?? null,
+        actorName,
+      ],
+    );
+    await this.audit.log(
+      {
+        user: params.actor,
+        userName: actorName,
+        module: 'INVENTORY',
+        action: 'STOCK_OPENING_UPDATED',
+        entityType: 'InventoryStock',
+        entityId: sellableKey,
+        details: `Opening stock updated (${previousStock} -> ${quantity})`,
+        beforeData: { currentStock: previousStock },
+        afterData: { currentStock: quantity },
+        correlationId: params.correlationId,
+      },
+      manager,
+    );
+  }
+
   async getDashboardInventorySummary(): Promise<DashboardInventorySummary> {
     const rows = await this.db.query(
       `SELECT
-         i.sellable_key,
+         CASE
+           WHEN p.has_variants THEN 'VARIANT:' || v.id
+           ELSE 'PRODUCT:' || p.id
+         END AS sellable_key,
          p.name,
          v.size,
          v.weight,
          v.color,
          v.packaging_qty,
          COALESCE(v.sku, p.sku) AS sku,
-         i.current_stock,
-         COALESCE(v.min_stock, p.min_stock) AS min_stock,
+         COALESCE(i.current_stock, 0) AS current_stock,
+         p.min_stock AS min_stock,
          p.unit
-       FROM inventory_stock i
-       INNER JOIN products p ON p.id = i.product_id
-       LEFT JOIN product_variants v ON v.id = i.variant_id
+       FROM products p
+       LEFT JOIN product_variants v
+         ON v.product_id = p.id AND p.has_variants = true AND v.status = 'ACTIVE'
+       LEFT JOIN inventory_stock i
+         ON i.sellable_key = CASE
+           WHEN p.has_variants THEN 'VARIANT:' || v.id
+           ELSE 'PRODUCT:' || p.id
+         END
        WHERE p.status = 'ACTIVE'
-         AND (i.variant_id IS NULL OR v.status = 'ACTIVE')
-         AND (p.has_variants = false OR i.variant_id IS NOT NULL)
+         AND (p.has_variants = false OR v.id IS NOT NULL)
        ORDER BY p.name ASC`,
     );
 
@@ -153,7 +244,7 @@ export class InventoryService implements InventoryPort {
       where.push(`i.sellable_key = $${values.length}`);
     }
     if (q.lowStock === 'true' || q.mode === 'LOW') {
-      where.push(`p.status = 'ACTIVE' AND i.current_stock > 0 AND i.current_stock <= COALESCE(v.min_stock, p.min_stock)`);
+      where.push(`p.status = 'ACTIVE' AND i.current_stock > 0 AND i.current_stock <= p.min_stock`);
     }
     if (q.outOfStock === 'true' || q.mode === 'OUT') {
       where.push(`p.status = 'ACTIVE' AND i.current_stock = 0`);
@@ -195,8 +286,9 @@ export class InventoryService implements InventoryPort {
          p.sku AS p_sku, p.barcode AS p_barcode, p.barcode_type AS p_barcode_type,
          p.purchase_price AS p_purchase_price, p.selling_price AS p_selling_price, p.mrp AS p_mrp, p.min_stock AS p_min_stock,
          v.sku AS v_sku, v.barcode AS v_barcode, v.barcode_type AS v_barcode_type,
-         v.size, v.weight, v.color, v.packaging_qty, v.status AS v_status,
-         v.purchase_price AS v_purchase_price, v.selling_price AS v_selling_price, v.mrp AS v_mrp, v.min_stock AS v_min_stock,
+         v.size, v.weight, v.individual_weight, v.color, v.packaging_qty, v.status AS v_status,
+         v.gst_rate AS v_gst_rate, v.purchase_price AS v_purchase_price,
+         v.selling_price AS v_selling_price, v.mrp AS v_mrp, v.min_stock AS v_min_stock,
          c.name AS category_name, b.name AS brand_name
        FROM inventory_stock i
        INNER JOIN products p ON p.id = i.product_id
@@ -237,7 +329,7 @@ export class InventoryService implements InventoryPort {
         currentStock: Number(r.current_stock),
         damagedStock: Number(r.damaged_stock),
         expiredStock: Number(r.expired_stock),
-        minStock: Number(hasVar ? r.v_min_stock : r.p_min_stock),
+        minStock: Number(r.p_min_stock),
         imageUrl: r.image_url ?? undefined,
         status: r.p_status === 'INACTIVE' ? 'INACTIVE' : hasVar ? r.v_status : r.p_status,
         expiryTracking: Boolean(r.expiry_tracking),

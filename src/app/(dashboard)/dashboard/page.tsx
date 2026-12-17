@@ -87,7 +87,7 @@ export default function DashboardPage() {
     if (DATA_MODE !== "api") return;
     setLoading(true);
     try {
-      const days = range === "30D" ? 14 : 7;
+      const days = range === "TODAY" ? 1 : range === "30D" ? 30 : range === "ALL" ? 90 : 7;
       const [summary, trend, payRows, recent] = await Promise.all([
         apiRegistry.dashboard.summary(range),
         apiRegistry.dashboard.salesTrend(days),
@@ -135,27 +135,6 @@ export default function DashboardPage() {
     [range, now]
   );
 
-  const todayInvoices = React.useMemo(
-    () =>
-      DATA_MODE === "api"
-        ? []
-        : invoices.filter((i) => i.status !== "CANCELLED" && isSameDay(parseISO(i.createdAt), now)),
-    [invoices, now]
-  );
-  const mockTodaysSales = round2(todayInvoices.reduce((s, i) => s + i.grandTotal, 0));
-
-  const mockTodaysExpenses = React.useMemo(
-    () =>
-      DATA_MODE === "api"
-        ? 0
-        : round2(
-            expenses
-              .filter((e) => isSameDay(parseISO(e.date), now))
-              .reduce((s, e) => s + e.amount, 0)
-          ),
-    [expenses, now]
-  );
-
   const filteredInvoices = React.useMemo(
     () =>
       DATA_MODE === "api"
@@ -189,7 +168,7 @@ export default function DashboardPage() {
 
   const mockTrendData = React.useMemo(() => {
     if (DATA_MODE === "api") return [];
-    const daysCount = range === "30D" ? 14 : 7;
+    const daysCount = range === "TODAY" ? 1 : range === "30D" ? 30 : range === "ALL" ? 90 : 7;
     const buckets: { date: string; sales: number; invoices: number }[] = [];
     for (let i = daysCount - 1; i >= 0; i--) {
       const d = subDays(now, i);
@@ -239,9 +218,22 @@ export default function DashboardPage() {
   }, [filteredInvoices]);
 
   const isApi = DATA_MODE === "api";
-  const todaysSales = isApi ? (apiSummary?.todaysSales ?? 0) : mockTodaysSales;
-  const todaysInvoiceCount = isApi ? (apiSummary?.todaysInvoices ?? 0) : todayInvoices.length;
-  const todaysExpenses = isApi ? (apiSummary?.todaysExpenses ?? 0) : mockTodaysExpenses;
+  const totalSalesInRange = isApi
+    ? (apiSummary?.grossSalesInRange ?? 0)
+    : round2(filteredInvoices.reduce((sum, invoice) => sum + invoice.grandTotal, 0));
+  const invoiceCountInRange = isApi
+    ? (apiSummary?.totalInvoicesInRange ?? 0)
+    : filteredInvoices.length;
+  const expensesInRange = React.useMemo(
+    () =>
+      round2(
+        expenses
+          .filter((expense) => expense.status !== "REJECTED" && isInRange(expense.date))
+          .reduce((sum, expense) => sum + expense.amount, 0)
+      ),
+    [expenses, isInRange]
+  );
+  const totalExpenses = isApi ? (apiSummary?.totalExpenses ?? 0) : expensesInRange;
   const totalReturnsVal = isApi ? (apiSummary?.totalReturns ?? 0) : mockReturnsVal;
   const returnCount = isApi ? (apiSummary?.returnCount ?? 0) : filteredReturns.length;
 
@@ -322,20 +314,20 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Row 1: Today & Inventory Core KPIs */}
+      {/* Row 1: Sales & Inventory Core KPIs */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          title="Today's Total Sales"
-          value={loading && isApi && !apiSummary ? "..." : formatCurrency(todaysSales, cur)}
-          subtitle={`${todaysInvoiceCount} completed invoice(s) today`}
+          title="Sales in Selected Range"
+          value={loading && isApi && !apiSummary ? "..." : formatCurrency(totalSalesInRange, cur)}
+          subtitle={`${invoiceCountInRange} completed invoice(s) in range`}
           icon={<IndianRupee className="h-5 w-5" />}
           tone="blue"
           href="/pos/history"
         />
         <StatCard
-          title="Today's Total Invoices"
-          value={todaysInvoiceCount}
-          subtitle="Sequential GST bills generated"
+          title="Invoices in Selected Range"
+          value={loading && isApi && !apiSummary ? "..." : invoiceCountInRange}
+          subtitle="Completed invoices in selected period"
           icon={<ReceiptText className="h-5 w-5" />}
           tone="emerald"
           href="/gst"
@@ -412,9 +404,9 @@ export default function DashboardPage() {
           href="/returns"
         />
         <StatCard
-          title="Today's Expenses"
-          value={formatCurrency(todaysExpenses, cur)}
-          subtitle="Approved & posted outgoings"
+          title="Expenses in Selected Range"
+          value={formatCurrency(totalExpenses, cur)}
+          subtitle="Recorded expenses, excluding rejected"
           icon={<Wallet className="h-5 w-5" />}
           tone="slate"
           href="/expenses"

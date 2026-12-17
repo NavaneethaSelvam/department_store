@@ -77,7 +77,7 @@ export class DashboardService {
              COALESCE(SUM(CASE WHEN ${todayExpPredicate} THEN amount ELSE 0 END), 0)::text AS todays_expenses,
              COALESCE(SUM(CASE WHEN ${rangeExpPredicate} THEN amount ELSE 0 END), 0)::text AS range_expenses
            FROM expenses
-           WHERE status IN ('APPROVED', 'POSTED')`,
+             WHERE status <> 'REJECTED'`,
         ),
         this.dataSource.query(
           `SELECT

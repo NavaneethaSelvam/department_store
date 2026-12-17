@@ -48,7 +48,7 @@ export const SIDEBAR_NAV: NavGroupItem[] = [
     permission: "pos.access",
     children: [
       { label: "New Sale", href: "/pos", permission: "pos.access" },
-      { label: "Held Bills", href: "/pos/held", permission: "pos.access" },
+      { label: "Hold Bills", href: "/pos/held", permission: "pos.access" },
       { label: "Sales History", href: "/pos/history", permission: "invoices.view" },
     ],
   },

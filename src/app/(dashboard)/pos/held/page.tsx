@@ -132,7 +132,8 @@ export default function HeldBillsPage() {
                 bill.items,
                 bill.billDiscountType,
                 bill.billDiscountValue,
-                bill.isInterState
+                bill.isInterState,
+                settings.discountSettings
               );
               return (
                 <Card key={bill.id}>

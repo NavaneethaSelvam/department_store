@@ -25,6 +25,28 @@ import { CreatePurchaseDto, PurchaseQueryDto } from './dto/create-purchase.dto';
 
 type Row = Record<string, any>;
 
+function getFinancialYear(purchaseDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(purchaseDate);
+  if (!match) throw new BadRequestException('Purchase date must use YYYY-MM-DD format');
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsedDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    month < 1 ||
+    month > 12 ||
+    parsedDate.getUTCFullYear() !== year ||
+    parsedDate.getUTCMonth() !== month - 1 ||
+    parsedDate.getUTCDate() !== day
+  ) {
+    throw new BadRequestException('Purchase date is invalid');
+  }
+
+  const financialYearStart = month >= 4 ? year : year - 1;
+  return `${String(financialYearStart).slice(-2)}-${String(financialYearStart + 1).slice(-2)}`;
+}
+
 @Injectable()
 export class PurchasesService {
   constructor(
@@ -111,11 +133,26 @@ export class PurchasesService {
     return this.hydratePurchase(rows[0], exec);
   }
 
+  async getNextSupplierInvoiceNumber(purchaseDate?: string): Promise<string> {
+    const date = purchaseDate ?? new Date().toISOString().slice(0, 10);
+    const financialYear = getFinancialYear(date);
+    const pattern = `^SIN/${financialYear}/[0-9]+$`;
+    const rows = await this.db.query(
+      `SELECT COALESCE(MAX(SPLIT_PART(supplier_invoice_number, '/', 3)::bigint), 0) AS last_number
+       FROM purchases
+       WHERE UPPER(supplier_invoice_number) ~ $1`,
+      [pattern],
+    );
+    const nextSequence = Number(rows[0]?.last_number ?? 0) + 1;
+    return `SIN/${financialYear}/${String(nextSequence).padStart(4, '0')}`;
+  }
+
   async create(dto: CreatePurchaseDto, actor: JwtPayload, correlationId?: string) {
     const targetStatus = dto.status ?? 'DRAFT';
     const payloadHash = this.idempotency.hashPayload({
       supplierId: dto.supplierId,
-      supplierInvoiceNumber: dto.supplierInvoiceNumber.trim(),
+      supplierInvoiceNumber: dto.supplierInvoiceNumber?.trim() ?? '',
+      generateSupplierInvoiceNumber: dto.generateSupplierInvoiceNumber ?? false,
       purchaseDate: dto.purchaseDate,
       status: targetStatus,
       items: dto.items,
@@ -132,6 +169,8 @@ export class PurchasesService {
         );
         if (existing) return existing;
 
+        await m.query(`SELECT pg_advisory_xact_lock(hashtext('purchase_supplier_invoice_number'))`);
+
         const supRows = await m.query(
           'SELECT id, name, status FROM suppliers WHERE id = $1 FOR UPDATE',
           [dto.supplierId],
@@ -140,6 +179,32 @@ export class PurchasesService {
         if (!sup) throw new NotFoundException('Supplier not found');
         if (sup.status !== 'ACTIVE') {
           throw new BadRequestException(`Supplier "${sup.name}" is inactive`);
+        }
+
+        const supplierInvoiceNumber = dto.generateSupplierInvoiceNumber
+          ? await this.allocateNextSupplierInvoiceNumber(m, dto.purchaseDate)
+          : dto.supplierInvoiceNumber?.trim() ?? '';
+        if (!supplierInvoiceNumber) {
+          throw new BadRequestException('Enter supplier invoice number');
+        }
+        const isGeneratedFormat = /^SIN\/\d{2}-\d{2}\/\d+$/i.test(supplierInvoiceNumber);
+        const duplicateRows = isGeneratedFormat
+          ? await m.query(
+              `SELECT id FROM purchases
+               WHERE LOWER(supplier_invoice_number) = LOWER($1)
+               LIMIT 1`,
+              [supplierInvoiceNumber],
+            )
+          : await m.query(
+              `SELECT id FROM purchases
+               WHERE supplier_id = $1 AND LOWER(supplier_invoice_number) = LOWER($2)
+               LIMIT 1`,
+              [dto.supplierId, supplierInvoiceNumber],
+            );
+        if (duplicateRows.length > 0) {
+          throw new ConflictException(
+            `Supplier invoice "${supplierInvoiceNumber}" is already recorded`,
+          );
         }
 
         let subtotalPaise = 0;
@@ -212,7 +277,7 @@ export class PurchasesService {
             purchaseId,
             purchaseNumber,
             dto.supplierId,
-            dto.supplierInvoiceNumber.trim(),
+            supplierInvoiceNumber,
             dto.purchaseDate,
             formatMoney(subtotalPaise),
             formatMoney(discountTotalPaise),
@@ -380,6 +445,22 @@ export class PurchasesService {
       );
       return full;
     });
+  }
+
+  private async allocateNextSupplierInvoiceNumber(
+    manager: EntityManager,
+    purchaseDate: string,
+  ): Promise<string> {
+    const financialYear = getFinancialYear(purchaseDate);
+    const pattern = `^SIN/${financialYear}/[0-9]+$`;
+    const rows = await manager.query(
+      `SELECT COALESCE(MAX(SPLIT_PART(supplier_invoice_number, '/', 3)::bigint), 0) AS last_number
+       FROM purchases
+       WHERE UPPER(supplier_invoice_number) ~ $1`,
+      [pattern],
+    );
+    const nextSequence = Number(rows[0]?.last_number ?? 0) + 1;
+    return `SIN/${financialYear}/${String(nextSequence).padStart(4, '0')}`;
   }
 
   private async applyReceiveEffects(

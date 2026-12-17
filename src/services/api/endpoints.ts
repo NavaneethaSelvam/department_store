@@ -5,6 +5,7 @@ import {
   Brand,
   Category,
   Customer,
+  DiscountSettings,
   Expense,
   HeldBill,
   PaymentMethod,
@@ -35,10 +36,12 @@ export interface PosCatalogItem {
   variantId?: string | null;
   name: string;
   variantLabel?: string | null;
+  individualWeight?: number | null;
   sku: string;
   barcode: string;
   hsnCode: string;
   unit: string;
+  weightUnit?: string;
   sellingPrice: number;
   mrp: number;
   purchasePrice: number;
@@ -195,18 +198,6 @@ export const apiRegistry = {
         url: "/auth/verify-pin",
         data: { pin },
       }),
-    forgotPassword: (email: string) =>
-      requestApi<{ message: string }>({
-        method: "POST",
-        url: "/auth/forgot-password",
-        data: { email },
-      }),
-    resetPassword: (payload: { token: string; newPassword: string }) =>
-      requestApi<{ message: string }>({
-        method: "POST",
-        url: "/auth/reset-password",
-        data: payload,
-      }),
   },
 
   products: {
@@ -254,7 +245,7 @@ export const apiRegistry = {
 
   variants: {
     list: (productId?: string) =>
-      requestApi<Array<ProductVariant & { productName?: string }>>({
+      requestApi<Array<ProductVariant & { productName?: string; parentUnit?: string }>>({
         method: "GET",
         url: "/products/variants",
         params: productId ? { productId } : undefined,
@@ -295,6 +286,12 @@ export const apiRegistry = {
       page?: number;
       limit?: number;
     }) => requestApi<PaginatedResult<PurchaseOrder>>({ method: "GET", url: "/purchases", params }),
+    nextSupplierInvoiceNumber: (purchaseDate: string) =>
+      requestApi<string>({
+        method: "GET",
+        url: "/purchases/next-supplier-invoice-number",
+        params: { purchaseDate },
+      }),
     get: (id: string) => requestApi<PurchaseOrder>({ method: "GET", url: `/purchases/${id}` }),
     create: (payload: Record<string, unknown>) =>
       requestApi<PurchaseOrder>({ method: "POST", url: "/purchases", data: payload }),
@@ -311,11 +308,10 @@ export const apiRegistry = {
       requestApi<PaginatedResult<StockMovement>>({ method: "GET", url: "/inventory/movements", params }),
     adjust: (payload: {
       sellableKey: string;
-      type: "INCREASE" | "DECREASE" | "DAMAGED" | "EXPIRED";
+      adjustmentType: "ADD" | "REDUCE" | "DAMAGED" | "EXPIRED";
       quantity: number;
       reason: string;
       reference?: string;
-      idempotencyKey?: string;
     }) =>
       requestApi<{ sellableKey: string; movement: StockMovement; currentStock: number; damagedStock: number; expiredStock: number }>({
         method: "POST",
@@ -729,6 +725,22 @@ export const apiRegistry = {
 
   settings: {
     get: () => requestApi<StoreSettings>({ method: "GET", url: "/settings" }),
+    getDiscountSettingsAccess: () =>
+      requestApi<{ discountSettings: DiscountSettings; canManage: boolean }>({
+        method: "GET",
+        url: "/settings/discounts",
+      }),
+    updateDiscountSettings: (payload: DiscountSettings) =>
+      requestApi<DiscountSettings>({
+        method: "PATCH",
+        url: "/settings/discounts",
+        data: payload,
+      }),
+    getPublicBranding: () =>
+      requestApi<Pick<StoreSettings, "storeName" | "storeTagline" | "storeLogoUrl">>({
+        method: "GET",
+        url: "/settings/public",
+      }),
     update: (payload: Partial<StoreSettings>) =>
       requestApi<StoreSettings>({ method: "PATCH", url: "/settings", data: payload }),
     getGst: () => requestApi<Record<string, unknown>>({ method: "GET", url: "/settings/gst" }),

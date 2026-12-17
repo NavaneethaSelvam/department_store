@@ -59,7 +59,7 @@ export class PosService {
     return product;
   }
 
-  async calculateCart(dto: PosCalculateDto, actor: JwtPayload) {
+  async calculateCart(dto: PosCalculateDto, _actor: JwtPayload) {
     const keys = Array.from(new Set(dto.items.map((i) => i.sellableKey)));
     const catalogMap = await this.productCatalog.getSellableItems(keys);
     const settings = await this.settingsService.getSettings();
@@ -93,18 +93,17 @@ export class PosService {
         unitPrice: product.sellingPrice,
         purchasePrice: product.purchasePrice,
         gstRate: product.gstRate,
-        discountType: item.discountType ?? 'FLAT',
+        discountType: item.discountType ?? settings.discountSettings.individualProduct.type,
         discountValue: item.discountValue ?? 0,
       };
     });
 
     const totals = this.gstCalculator.calculateSale({
       items: lineInputs,
-      billDiscountType: dto.billDiscountType ?? 'FLAT',
+      billDiscountType: dto.billDiscountType ?? settings.discountSettings.overallBill.type,
       billDiscountValue: dto.billDiscountValue ?? 0,
       isInterState,
-      maxBillDiscountPercent: settings.cashierMaxDiscountPercent,
-      allowRestrictedDiscounts: actor.permissions.includes('pos.discount_restricted'),
+      discountSettings: settings.discountSettings,
     });
 
     return {

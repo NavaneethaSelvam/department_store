@@ -8,10 +8,12 @@ export interface CatalogProductItem {
   variantId?: string | null;
   name: string;
   variantLabel?: string | null;
+  individualWeight?: number | null;
   sku: string;
   barcode: string;
   hsnCode: string;
   unit: string;
+  weightUnit?: string;
   sellingPrice: number;
   mrp: number;
   purchasePrice: number;

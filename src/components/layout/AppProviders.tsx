@@ -5,6 +5,7 @@ import { Toaster, toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
 import { apiRegistry } from "@/services/api/endpoints";
 import { DATA_MODE } from "@/services/api/client";
+import { formatDateInputValue } from "@/utils/date";
 import type { RoleDefinition, RoleId, User } from "@/types";
 
 export async function hydrateStoreFromApi(user: User & { role?: { id: RoleId; name: string; permissions: string[] } }) {
@@ -72,53 +73,66 @@ export async function hydrateStoreFromApi(user: User & { role?: { id: RoleId; na
       }));
     }
     if (productsRes?.items) {
-      patch.products = productsRes.items.map((p: any) => ({
-        id: p.id,
-        name: p.name,
-        categoryId: p.categoryId ?? p.category_id,
-        subcategoryId: p.subcategoryId ?? p.subcategory_id ?? undefined,
-        brandId: p.brandId ?? p.brand_id,
-        hsnCode: p.hsnCode ?? p.hsn_code,
-        sku: p.sku,
-        barcode: p.barcode,
-        barcodeType: p.barcodeType ?? p.barcode_type ?? "CODE128",
-        purchasePrice: Number(p.purchasePrice ?? p.purchase_price ?? 0),
-        sellingPrice: Number(p.sellingPrice ?? p.selling_price ?? 0),
-        mrp: Number(p.mrp ?? 0),
-        gstRate: Number(p.gstRate ?? p.gst_rate ?? 0),
-        unit: p.unit ?? "PCS",
-        openingStock: 0,
-        currentStock: Number(p.currentStock ?? p.current_stock ?? 0),
-        damagedStock: Number(p.damagedStock ?? p.damaged_stock ?? 0),
-        expiredStock: Number(p.expiredStock ?? p.expired_stock ?? 0),
-        minStock: Number(p.minStock ?? p.min_stock ?? 0),
-        imageUrl: p.imageUrl ?? p.image_url ?? undefined,
-        status: p.status ?? "ACTIVE",
-        expiryTracking: Boolean(p.expiryTracking ?? p.expiry_tracking),
-        expiryDate: p.expiryDate ?? p.expiry_date ?? undefined,
-        hasVariants: Boolean(p.hasVariants ?? p.has_variants),
-        variants: (p.variants ?? []).map((v: any) => ({
-          id: v.id,
-          productId: v.productId ?? p.id,
-          sku: v.sku,
-          barcode: v.barcode,
-          barcodeType: v.barcodeType ?? v.barcode_type ?? "CODE128",
-          size: v.size ?? undefined,
-          weight: v.weight ?? undefined,
-          color: v.color ?? undefined,
-          packagingQty: v.packagingQty ?? v.packaging_qty ?? undefined,
-          purchasePrice: Number(v.purchasePrice ?? v.purchase_price ?? 0),
-          sellingPrice: Number(v.sellingPrice ?? v.selling_price ?? 0),
-          mrp: Number(v.mrp ?? 0),
-          currentStock: Number(v.currentStock ?? v.current_stock ?? 0),
-          damagedStock: Number(v.damagedStock ?? v.damaged_stock ?? 0),
-          expiredStock: Number(v.expiredStock ?? v.expired_stock ?? 0),
-          minStock: Number(v.minStock ?? v.min_stock ?? 0),
-          status: v.status ?? "ACTIVE",
-        })),
-        createdAt: p.createdAt ?? p.created_at ?? new Date().toISOString(),
-        updatedAt: p.updatedAt ?? p.updated_at ?? new Date().toISOString(),
-      }));
+      patch.products = productsRes.items.map((p: any) => {
+        const expiryDate = p.expiryDate || p.expiry_date || undefined;
+        const expiryDateInput = formatDateInputValue(expiryDate);
+        return {
+          id: p.id,
+          name: p.name,
+          categoryId: p.categoryId ?? p.category_id,
+          subcategoryId: p.subcategoryId ?? p.subcategory_id ?? undefined,
+          brandId: p.brandId ?? p.brand_id,
+          hsnCode: p.hsnCode ?? p.hsn_code,
+          sku: p.sku,
+          barcode: p.barcode,
+          barcodeType: p.barcodeType ?? p.barcode_type ?? "CODE128",
+          purchasePrice: Number(p.purchasePrice ?? p.purchase_price ?? 0),
+          sellingPrice: Number(p.sellingPrice ?? p.selling_price ?? 0),
+          mrp: Number(p.mrp ?? 0),
+          gstRate: Number(p.gstRate ?? p.gst_rate ?? 0),
+          unit: p.unit ?? "PCS",
+          weightUnit: p.weightUnit ?? p.weight_unit ?? p.unit ?? "g",
+          individualWeight: p.individualWeight == null && p.individual_weight == null
+            ? undefined
+            : Number(p.individualWeight ?? p.individual_weight),
+          openingStock: 0,
+          currentStock: Number(p.currentStock ?? p.current_stock ?? 0),
+          damagedStock: Number(p.damagedStock ?? p.damaged_stock ?? 0),
+          expiredStock: Number(p.expiredStock ?? p.expired_stock ?? 0),
+          minStock: Number(p.minStock ?? p.min_stock ?? 0),
+          imageUrl: p.imageUrl ?? p.image_url ?? undefined,
+          status: p.status ?? "ACTIVE",
+          expiryTracking: Boolean(p.expiryTracking ?? p.expiry_tracking),
+          expiryDate: expiryDateInput,
+          hasVariants: Boolean(p.hasVariants ?? p.has_variants),
+          variants: (p.variants ?? []).map((v: any) => ({
+            id: v.id,
+            productId: v.productId ?? p.id,
+            sku: v.sku,
+            barcode: v.barcode,
+            barcodeType: v.barcodeType ?? v.barcode_type ?? "CODE128",
+            size: v.size ?? undefined,
+            weight: v.weight ?? undefined,
+            individualWeight: v.individualWeight ?? v.individual_weight ?? undefined,
+            unit: p.unit ?? v.unit ?? "PCS",
+            weightUnit: v.weightUnit ?? v.weight_unit ?? v.unit ?? p.unit ?? "PCS",
+            gstRate: v.gstRate ?? v.gst_rate ?? undefined,
+            packQuantity: v.packQuantity ?? v.pack_quantity ?? undefined,
+            color: v.color ?? undefined,
+            packagingQty: v.packagingQty ?? v.packaging_qty ?? undefined,
+            purchasePrice: Number(v.purchasePrice ?? v.purchase_price ?? 0),
+            sellingPrice: Number(v.sellingPrice ?? v.selling_price ?? 0),
+            mrp: Number(v.mrp ?? 0),
+            currentStock: Number(v.currentStock ?? v.current_stock ?? 0),
+            damagedStock: Number(v.damagedStock ?? v.damaged_stock ?? 0),
+            expiredStock: Number(v.expiredStock ?? v.expired_stock ?? 0),
+            minStock: Number(v.minStock ?? v.min_stock ?? 0),
+            status: v.status ?? "ACTIVE",
+          })),
+          createdAt: p.createdAt ?? p.created_at ?? new Date().toISOString(),
+          updatedAt: p.updatedAt ?? p.updated_at ?? new Date().toISOString(),
+        };
+      });
     }
     if (suppliers) {
       patch.suppliers = suppliers.map((s: any) => ({

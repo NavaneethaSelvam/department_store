@@ -1,8 +1,18 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+} from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuditService } from '../audit/audit.service';
 import { JwtPayload } from '../auth/auth.types';
-import { UpdateGstConfigDto, UpdateStoreSettingsDto } from './dto/update-settings.dto';
+import {
+  UpdateDiscountSettingsDto,
+  UpdateGstConfigDto,
+  UpdateStoreSettingsDto,
+} from './dto/update-settings.dto';
+import { DEFAULT_DISCOUNT_SETTINGS, DiscountSettings } from './discount-settings';
 
 const DEFAULT_PRINTER_CONFIG = {
   labelPrinterName: 'TSC TTP-244 Pro Label Printer',
@@ -67,6 +77,92 @@ export class SettingsService {
     await this.ensureDefaults(exec);
     const rows = await exec.query(`SELECT * FROM store_settings WHERE id = 'DEFAULT' LIMIT 1`);
     return this.toStoreSettings(rows[0]);
+  }
+
+  async getPublicBranding() {
+    const settings = await this.getSettings();
+    return {
+      storeName: settings.storeName,
+      storeTagline: settings.storeTagline,
+      storeLogoUrl: settings.storeLogoUrl,
+    };
+  }
+
+  async getDiscountSettings(): Promise<DiscountSettings> {
+    return (await this.getSettings()).discountSettings;
+  }
+
+  async getDiscountSettingsAccess(actor: JwtPayload) {
+    const [discountSettings, activeAdmins] = await Promise.all([
+      this.getDiscountSettings(),
+      this.dataSource.query(
+        `SELECT id FROM users
+         WHERE role_id = 'SUPER_ADMIN' AND status = 'ACTIVE'`,
+      ),
+    ]);
+    return {
+      discountSettings,
+      canManage:
+        actor.roleId === 'SUPER_ADMIN' &&
+        actor.permissions.includes('settings.manage') &&
+        activeAdmins.length === 1 &&
+        String(activeAdmins[0].id) === actor.sub,
+    };
+  }
+
+  async updateDiscountSettings(
+    dto: UpdateDiscountSettingsDto,
+    actor: JwtPayload,
+    correlationId?: string,
+  ): Promise<DiscountSettings> {
+    if (actor.roleId !== 'SUPER_ADMIN' || !actor.permissions.includes('settings.manage')) {
+      throw new ForbiddenException('Only the authorized Super Admin can change discount settings');
+    }
+
+    return this.dataSource.transaction(async (manager) => {
+      const activeAdmins = await manager.query(
+        `SELECT id FROM users
+         WHERE role_id = 'SUPER_ADMIN' AND status = 'ACTIVE'
+         ORDER BY id FOR UPDATE`,
+      );
+      if (activeAdmins.length !== 1 || String(activeAdmins[0].id) !== actor.sub) {
+        throw new ForbiddenException(
+          'Discount settings are restricted to the single active Super Admin account',
+        );
+      }
+
+      await this.ensureDefaults(manager);
+      await manager.query(`SELECT id FROM store_settings WHERE id = 'DEFAULT' FOR UPDATE`);
+      const before = await this.getSettings(manager);
+      const next: DiscountSettings = {
+        individualProduct: { ...dto.individualProduct },
+        overallBill: { ...dto.overallBill },
+      };
+
+      await manager.query(
+        `UPDATE store_settings
+         SET discount_settings = $1::jsonb, updated_by = $2, updated_at = now()
+         WHERE id = 'DEFAULT'`,
+        [JSON.stringify(next), actor.sub],
+      );
+
+      const after = await this.getSettings(manager);
+      await this.audit.log(
+        {
+          user: actor,
+          module: 'SETTINGS',
+          action: 'DISCOUNT_SETTINGS_UPDATED',
+          entityType: 'DiscountSettings',
+          entityId: 'DEFAULT',
+          details: 'Updated individual product and overall bill discount settings',
+          beforeData: { discountSettings: before.discountSettings },
+          afterData: { discountSettings: after.discountSettings },
+          correlationId,
+        },
+        manager,
+      );
+      return after.discountSettings;
+    });
   }
 
   async updateSettings(dto: UpdateStoreSettingsDto, actor: JwtPayload, correlationId?: string) {
@@ -289,6 +385,7 @@ export class SettingsService {
   }
 
   private toStoreSettings(row: Record<string, any>) {
+    const discountSettings = this.parseDiscountSettings(row.discount_settings);
     return {
       storeName: row.store_name,
       storeTagline: row.store_tagline ?? '',
@@ -316,10 +413,47 @@ export class SettingsService {
       enabledPaymentMethods: Array.isArray(row.enabled_payment_methods)
         ? row.enabled_payment_methods
         : ['CASH', 'UPI', 'GOOGLE_PAY', 'PHONEPE', 'CARD', 'SPLIT', 'CREDIT'],
+      discountSettings,
       cashierMaxDiscountPercent: Number(row.cashier_max_discount_percent),
       defaultLowStockThreshold: Number(row.default_low_stock_threshold),
       expiryAlertDays: Number(row.expiry_alert_days),
       costValuationMethod: row.cost_valuation_method,
+    };
+  }
+
+  private parseDiscountSettings(value: unknown): DiscountSettings {
+    if (value === undefined || value === null) {
+      return {
+        individualProduct: { ...DEFAULT_DISCOUNT_SETTINGS.individualProduct },
+        overallBill: { ...DEFAULT_DISCOUNT_SETTINGS.overallBill },
+      };
+    }
+    const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : value;
+    if (!parsed || typeof parsed !== 'object') {
+      throw new InternalServerErrorException('Stored discount settings are invalid');
+    }
+    const settings = parsed as Record<string, unknown>;
+    const isRule = (rule: unknown): rule is DiscountSettings['individualProduct'] => {
+      if (!rule || typeof rule !== 'object') return false;
+      const candidate = rule as Record<string, unknown>;
+      return (
+        typeof candidate.enabled === 'boolean' &&
+        (candidate.type === 'PERCENT' || candidate.type === 'FLAT') &&
+        typeof candidate.maxPercentage === 'number' &&
+        Number.isFinite(candidate.maxPercentage) &&
+        candidate.maxPercentage >= 0 &&
+        candidate.maxPercentage <= 100 &&
+        typeof candidate.maxFlatAmount === 'number' &&
+        Number.isFinite(candidate.maxFlatAmount) &&
+        candidate.maxFlatAmount >= 0
+      );
+    };
+    if (!isRule(settings.individualProduct) || !isRule(settings.overallBill)) {
+      throw new InternalServerErrorException('Stored discount settings are invalid');
+    }
+    return {
+      individualProduct: { ...settings.individualProduct },
+      overallBill: { ...settings.overallBill },
     };
   }
 }

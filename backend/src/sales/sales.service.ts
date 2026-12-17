@@ -144,11 +144,10 @@ export class SalesService {
 
       const totals = this.gstCalculator.calculateSale({
         items: lineInputs,
-        billDiscountType: dto.billDiscountType ?? 'FLAT',
+        billDiscountType: dto.billDiscountType ?? settings.discountSettings.overallBill.type,
         billDiscountValue: dto.billDiscountValue ?? 0,
         isInterState,
-        maxBillDiscountPercent: settings.cashierMaxDiscountPercent,
-        allowRestrictedDiscounts: actor.permissions.includes('pos.discount_restricted'),
+        discountSettings: settings.discountSettings,
       });
 
       const grandTotalPaise = totals.grandTotalPaise;
@@ -249,7 +248,7 @@ export class SalesService {
           isInterState,
           formatMoney(totals.grossSubtotalPaise),
           formatMoney(totals.itemDiscountsTotalPaise),
-          dto.billDiscountType ?? 'FLAT',
+          settings.discountSettings.overallBill.type,
           formatMoney(toPaise(dto.billDiscountValue ?? 0)),
           formatMoney(totals.billDiscountAmountPaise),
           formatMoney(totals.totalDiscountPaise),
@@ -526,6 +525,7 @@ export class SalesService {
     const invoicePayload = await this.getInvoice(id, actor);
 
     if (options.format === 'pdf') {
+      const currentSettings = await this.settingsService.getSettings();
       const pdfBuffer = buildGstInvoicePdfBuffer({
         invoiceNumber: sale.invoiceNumber,
         createdAt: sale.createdAt,
@@ -537,6 +537,7 @@ export class SalesService {
         storeGstin: sale.storeSnapshot.gstin,
         storeState: sale.storeSnapshot.storeState,
         storeStateCode: sale.storeSnapshot.storeStateCode,
+        storeLogoUrl: currentSettings.storeLogoUrl,
         invoiceFooter: sale.storeSnapshot.invoiceFooter,
         customerName: sale.customerName,
         customerMobile: sale.customerMobile,
@@ -664,6 +665,17 @@ export class SalesService {
       ),
     ]);
 
+    const missingLabelKeys: string[] = Array.from(
+      new Set<string>(
+        itemRows
+          .filter((item: Record<string, any>) => !item.variant_label)
+          .map((item: Record<string, any>) => String(item.sellable_key)),
+      ),
+    );
+    const catalogItems = missingLabelKeys.length
+      ? await this.productCatalog.getSellableItems(missingLabelKeys)
+      : new Map();
+
     const splitPayments = paymentRows
       .filter((p: Record<string, any>) => p.payment_type === 'SALE_PAYMENT')
       .map((p: Record<string, any>) => ({
@@ -697,7 +709,8 @@ export class SalesService {
         productId: it.product_id,
         variantId: it.variant_id ?? undefined,
         name: it.product_name,
-        variantLabel: it.variant_label ?? undefined,
+        variantLabel:
+          it.variant_label ?? catalogItems.get(String(it.sellable_key))?.variantLabel ?? undefined,
         sku: it.sku,
         barcode: it.barcode ?? undefined,
         hsnCode: it.hsn_code,

@@ -10,6 +10,8 @@ import { usePosStore } from "@/store/usePosStore";
 import { Product } from "@/types";
 import { productSchema } from "@/schemas";
 import { generateInternalCode128, getAllExistingBarcodes } from "@/utils/barcode";
+import { formatDateInputValue } from "@/utils/date";
+import { generateProductSkuPrefix, generateVariantSku } from "@/utils/product";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -50,8 +52,11 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
     handleSubmit,
     watch,
     setValue,
+    setError,
+    clearErrors,
+    getValues,
     formState: { errors, isSubmitting },
-  } = useForm<ProductFormValues>({
+  } = useForm<ProductFormValues, undefined, ProductFormValues>({
     resolver: zodResolver(productSchema),
     defaultValues: initialProduct
       ? {
@@ -66,16 +71,28 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
           purchasePrice: initialProduct.purchasePrice,
           sellingPrice: initialProduct.sellingPrice,
           mrp: initialProduct.mrp,
-          gstRate: initialProduct.gstRate,
+          individualWeight: initialProduct.individualWeight ?? "",
+          weightUnit: initialProduct.weightUnit || initialProduct.unit || "g",
+          gstRate: initialProduct.hasVariants
+            ? initialProduct.variants[0]?.gstRate ?? initialProduct.gstRate
+            : initialProduct.gstRate,
           unit: initialProduct.unit,
-          openingStock: initialProduct.openingStock,
-          minStock: initialProduct.minStock,
+          openingStock: initialProduct.currentStock,
+          minStock: initialProduct.hasVariants
+            ? initialProduct.variants[0]?.minStock ?? initialProduct.minStock
+            : initialProduct.minStock,
           imageUrl: initialProduct.imageUrl || "",
           status: initialProduct.status,
           expiryTracking: initialProduct.expiryTracking,
-          expiryDate: initialProduct.expiryDate || "",
+          expiryDate: formatDateInputValue(initialProduct.expiryDate) || "",
           hasVariants: initialProduct.hasVariants,
-          variants: initialProduct.variants,
+          variants: initialProduct.variants.map((variant) => ({
+            ...variant,
+            sku: variant.sku,
+            individualWeight: variant.individualWeight ?? undefined,
+            weightUnit: variant.weightUnit || variant.unit || initialProduct.unit,
+            unit: initialProduct.unit,
+          })),
         }
       : {
           name: "",
@@ -89,6 +106,8 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
           purchasePrice: 0,
           sellingPrice: 0,
           mrp: 0,
+          individualWeight: "",
+          weightUnit: "g",
           gstRate: settings.taxRates[2] ?? 12,
           unit: settings.productUnits[0] || "Piece",
           openingStock: 0,
@@ -105,11 +124,105 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
   const { fields, append, remove } = useFieldArray({ control, name: "variants" });
 
   const selectedCategoryId = watch("categoryId");
+  const selectedBrandId = watch("brandId");
+  const productName = watch("name");
+  const parentUnit = watch("unit");
+  const parentSku = watch("sku");
+  const parentGstRate = watch("gstRate");
+  const parentWeightUnit = watch("weightUnit");
   const hasVariants = watch("hasVariants");
   const expiryTracking = watch("expiryTracking");
   const barcodeValue = watch("barcode") || "";
   const barcodeType = watch("barcodeType");
   const imageUrl = watch("imageUrl");
+  const previousParentSku = React.useRef(parentSku);
+
+  const variantWeightText = (unit: string) => {
+    const key = unit.trim().toLowerCase();
+    if (key === "bundle") return "Quantity per bundle";
+    if (key === "kg" || key.includes("kilogram")) return "Weight (kg)";
+    if (key === "g" || key.includes("gram")) return "Weight (g)";
+    return `Weight (${unit || "unit"})`;
+  };
+
+  const unitOptions = React.useMemo(() => {
+    const options: string[] = [];
+    const seen = new Set<string>();
+    for (const unit of [
+      initialProduct?.unit,
+      initialProduct?.weightUnit,
+      ...(initialProduct?.variants.map((variant) => variant.weightUnit || variant.unit) ?? []),
+      ...settings.productUnits,
+      "kg",
+      "g",
+      "Bundle",
+    ]) {
+      if (!unit) continue;
+      const key = unit.toLowerCase().includes("kilogram") || unit.toLowerCase() === "kg"
+        ? "kg"
+        : unit.toLowerCase().includes("gram") || unit.toLowerCase() === "g"
+          ? "g"
+          : unit.toLowerCase() === "bundle"
+            ? "bundle"
+            : unit.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        options.push(unit);
+      }
+    }
+    return options;
+  }, [initialProduct?.unit, initialProduct?.weightUnit, initialProduct?.variants, settings.productUnits]);
+
+  const productUnitOptions = React.useMemo(() => {
+    const availableUnits = new Set([
+      ...settings.productUnits.map((unit) => unit.toLowerCase()),
+      ...(initialProduct?.unit ? [initialProduct.unit.toLowerCase()] : []),
+    ]);
+    return unitOptions.filter((unit) => availableUnits.has(unit.toLowerCase()));
+  }, [initialProduct?.unit, settings.productUnits, unitOptions]);
+
+  const weightUnitOptions = React.useMemo(() => {
+    const options = ["g", "kg", "ml", "L", "Bundle"];
+    const selectedWeightUnit = initialProduct?.weightUnit || initialProduct?.unit;
+    if (selectedWeightUnit && !options.some((unit) => unit.toLowerCase() === selectedWeightUnit.toLowerCase())) {
+      options.push(selectedWeightUnit);
+    }
+    return options;
+  }, [initialProduct?.unit, initialProduct?.weightUnit]);
+
+  const unitLabel = (unit: string) => {
+    const normalized = unit.toLowerCase();
+    if (normalized === "kg" || normalized.includes("kilogram")) return "Kilogram (kg)";
+    if (normalized === "g" || normalized.includes("gram")) return "Gram (g)";
+    return unit;
+  };
+
+  React.useEffect(() => {
+    if (initialProduct) return;
+    const brandName = brands.find((brand) => brand.id === selectedBrandId)?.name;
+    if (!brandName || !productName.trim()) return;
+
+    const existingSku = getValues("sku");
+    const suffix = existingSku.match(/-(\d+)$/)?.[1] || "001";
+    setValue("sku", `${generateProductSkuPrefix(brandName, productName)}${suffix}`, { shouldValidate: true });
+    clearErrors("sku");
+  }, [brands, clearErrors, getValues, initialProduct, productName, selectedBrandId, setValue]);
+
+  React.useEffect(() => {
+    const previousSku = previousParentSku.current;
+    fields.forEach((field, index) => {
+      const currentSku = getValues(`variants.${index}.sku`);
+      const sequence = Number(currentSku.match(/-V(\d+)$/i)?.[1]) || index + 1;
+      const previousGeneratedSku = generateVariantSku(previousSku, sequence);
+      const emptyParentGeneratedSku = generateVariantSku("", sequence);
+      if (currentSku !== previousGeneratedSku && currentSku !== emptyParentGeneratedSku) return;
+      const nextSku = generateVariantSku(parentSku, sequence);
+      if (currentSku !== nextSku) {
+        setValue(`variants.${index}.sku`, nextSku, { shouldDirty: true, shouldValidate: true });
+      }
+    });
+    previousParentSku.current = parentSku;
+  }, [fields, getValues, parentSku, setValue]);
 
   const subcategories = React.useMemo(() => {
     const cat = categories.find((c) => c.id === selectedCategoryId);
@@ -140,8 +253,30 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
   };
 
   const onSubmit = async (values: ProductFormValues) => {
+    const skuPattern = /^[A-Z0-9]{1,3}-[A-Z0-9]{1,3}-\d+$/;
+    if ((!initialProduct || values.sku !== initialProduct.sku) && !skuPattern.test(values.sku)) {
+      setError("sku", {
+        type: "validate",
+        message: "Use BRAND-PRODUCT-NUMBER, for example AAS-ATT-001",
+      });
+      return;
+    }
+
+    const firstVariant = values.hasVariants ? values.variants[0] : undefined;
     const payload = {
       ...values,
+      expiryDate: values.expiryTracking ? values.expiryDate : undefined,
+      individualWeight:
+        values.hasVariants || values.individualWeight === ""
+          ? undefined
+          : Number(values.individualWeight),
+      ...(firstVariant
+        ? {
+            purchasePrice: firstVariant.purchasePrice,
+            sellingPrice: firstVariant.sellingPrice,
+            mrp: firstVariant.mrp,
+          }
+        : {}),
       barcode: values.barcode || undefined,
       variants: values.hasVariants
         ? values.variants.map((v, idx) => ({
@@ -150,14 +285,18 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
             barcode: v.barcode || undefined,
             barcodeType: v.barcodeType,
             size: v.size || undefined,
-            weight: v.weight || undefined,
+            individualWeight: v.individualWeight,
+            unit: values.unit,
+            weightUnit: v.weightUnit,
+            gstRate: values.gstRate,
+            packQuantity: v.packQuantity || undefined,
             color: v.color || undefined,
             packagingQty: v.packagingQty || undefined,
             purchasePrice: v.purchasePrice,
             sellingPrice: v.sellingPrice,
             mrp: v.mrp,
             currentStock: v.currentStock ?? initialProduct?.variants[idx]?.currentStock ?? 0,
-            minStock: v.minStock,
+            minStock: values.minStock,
             status: v.status,
           }))
         : [],
@@ -181,7 +320,17 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
         );
         onSuccess(saved);
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : "Unable to save product");
+        const message = err instanceof Error ? err.message : "Unable to save product";
+        const variantSku = message.match(/Variant SKU "([^"]+)" is already in use/i)?.[1];
+        if (variantSku) {
+          const index = values.variants.findIndex((variant) => variant.sku.toLowerCase() === variantSku.toLowerCase());
+          if (index >= 0) {
+            setError(`variants.${index}.sku`, { type: "server", message: "This SKU is already in use. Enter a different number." });
+          }
+        } else if (message.toLowerCase().includes("sku")) {
+          setError("sku", { type: "server", message: "This SKU is already in use. Enter a different number." });
+        }
+        toast.error(message);
       }
       return;
     }
@@ -189,6 +338,10 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
     const res = saveProduct({
       id: initialProduct?.id,
       ...values,
+      individualWeight:
+        values.hasVariants || values.individualWeight === ""
+          ? undefined
+          : Number(values.individualWeight),
       barcode: values.barcode || "",
       currentStock: initialProduct?.currentStock,
       variants: values.variants.map((v, idx) => ({
@@ -198,7 +351,16 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
         barcode: v.barcode || "",
         barcodeType: v.barcodeType,
         size: v.size,
-        weight: v.weight,
+        weight: v.individualWeight == null
+          ? v.weight
+          : v.weightUnit?.trim().toLowerCase() === "bundle"
+            ? `${v.individualWeight} per bundle`
+            : `${v.individualWeight} ${v.weightUnit}`,
+        individualWeight: v.individualWeight ?? null,
+        unit: values.unit,
+        weightUnit: v.weightUnit,
+        gstRate: values.gstRate,
+        packQuantity: v.packQuantity,
         color: v.color,
         packagingQty: v.packagingQty,
         purchasePrice: v.purchasePrice,
@@ -207,7 +369,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
         currentStock: v.currentStock,
         damagedStock: initialProduct?.variants[idx]?.damagedStock ?? 0,
         expiredStock: initialProduct?.variants[idx]?.expiredStock ?? 0,
-        minStock: v.minStock,
+        minStock: values.minStock,
         status: v.status,
       })),
     });
@@ -229,13 +391,45 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
     <form onSubmit={handleSubmit(onSubmit)} className="w-full min-w-0 space-y-5">
       <div className="grid w-full min-w-0 grid-cols-1 gap-5 xl:grid-cols-3">
         <Card className="min-w-0 xl:col-span-2">
-          <CardHeader>
-            <CardTitle>Core Product Details</CardTitle>
-            <CardDescription>
-              {initialProduct
-                ? `Editing Product ID: ${initialProduct.id}`
-                : "Product ID will be auto-generated upon creation"}
-            </CardDescription>
+          <CardHeader className="flex flex-row items-center justify-between gap-4">
+            <div>
+              <CardTitle>Core Product Details</CardTitle>
+              <CardDescription>
+                {initialProduct
+                  ? `Editing Product ID: ${initialProduct.id}`
+                  : "Product ID will be auto-generated upon creation"}
+              </CardDescription>
+            </div>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <Switch
+                checked={hasVariants}
+                onCheckedChange={(val) => {
+                  setValue("hasVariants", val);
+                  if (val && fields.length === 0) {
+                    append({
+                      sku: generateVariantSku(watch("sku"), 1),
+                      barcode: "",
+                      barcodeType: "CODE128",
+                      size: "",
+                      weight: "",
+                      individualWeight: 0,
+                      unit: parentUnit,
+                      weightUnit: settings.productUnits[0] || parentUnit,
+                      packQuantity: 1,
+                      color: "",
+                      packagingQty: "",
+                      purchasePrice: watch("purchasePrice") || 0,
+                      sellingPrice: watch("sellingPrice") || 1,
+                      mrp: watch("mrp") || 1,
+                      currentStock: 0,
+                      status: "ACTIVE",
+                    });
+                  }
+                }}
+                label="Has variants"
+              />
+              <span className="text-sm font-medium whitespace-nowrap">Has Variants</span>
+            </div>
           </CardHeader>
           <CardContent className="space-y-5">
             <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 [&>*]:min-w-0">
@@ -297,7 +491,41 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
 
               <div className="space-y-2">
                 <Label requiredMark>SKU (Unique Internal Code)</Label>
-                <Input {...register("sku")} placeholder="e.g., LUX-VT-100G" />
+                {initialProduct ? (
+                  <Input
+                    {...register("sku", {
+                      onChange: () => clearErrors("sku"),
+                    })}
+                    placeholder="e.g., AAS-ATT-001"
+                  />
+                ) : (
+                  <>
+                    <input type="hidden" {...register("sku")} />
+                    <div className="flex gap-2">
+                      <Input
+                        value={parentSku.includes("-") ? parentSku.slice(0, parentSku.lastIndexOf("-") + 1) : ""}
+                        readOnly
+                        aria-label="Generated SKU prefix"
+                        className="font-mono"
+                      />
+                      <Input
+                        value={parentSku.match(/-(\d+)$/)?.[1] ?? ""}
+                        onChange={(event) => {
+                          const suffix = event.target.value.replace(/\D/g, "");
+                          const prefix = parentSku.includes("-")
+                            ? parentSku.slice(0, parentSku.lastIndexOf("-") + 1)
+                            : "";
+                          setValue("sku", `${prefix}${suffix}`, { shouldDirty: true, shouldValidate: true });
+                          clearErrors("sku");
+                        }}
+                        inputMode="numeric"
+                        placeholder="001"
+                        aria-label="SKU numeric suffix"
+                        className="font-mono"
+                      />
+                    </div>
+                  </>
+                )}
                 {errors.sku && <p className="text-sm font-medium text-destructive">{errors.sku.message}</p>}
               </div>
 
@@ -310,6 +538,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
               </div>
             </div>
 
+            {!hasVariants && (
             <div className="grid min-w-0 grid-cols-1 gap-5 pt-3 border-t border-border sm:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0">
               <div className="space-y-2">
                 <Label requiredMark>Purchase Price ({settings.currencySymbol})</Label>
@@ -330,46 +559,83 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                 <Input type="number" step="0.01" {...register("mrp")} />
                 {errors.mrp && <p className="text-sm font-medium text-destructive">{errors.mrp.message}</p>}
               </div>
-              <div className="space-y-2">
-                <Label requiredMark>GST Rate (%)</Label>
-                <Select {...register("gstRate")}>
-                  {settings.taxRates.map((rate) => (
-                    <option key={rate} value={rate}>
-                      {rate}% GST
-                    </option>
-                  ))}
-                </Select>
-              </div>
             </div>
+            )}
 
-            <div className="grid min-w-0 grid-cols-1 gap-5 pt-3 border-t border-border sm:grid-cols-3 [&>*]:min-w-0">
+            <div className="grid min-w-0 grid-cols-1 gap-5 pt-3 border-t border-border sm:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0">
               <div className="space-y-2">
-                <Label requiredMark>Unit</Label>
-                <Select {...register("unit")}>
-                  {settings.productUnits.map((u) => (
+                <Label requiredMark htmlFor="product-unit">Unit</Label>
+                <Select id="product-unit" {...register("unit")}>
+                  {productUnitOptions.map((u) => (
                     <option key={u} value={u}>
-                      {u}
+                      {unitLabel(u)}
                     </option>
                   ))}
                 </Select>
+                {errors.unit && (
+                  <p className="text-sm font-medium text-destructive">{errors.unit.message}</p>
+                )}
               </div>
-              <div className="space-y-2">
+              {!hasVariants && (
+                <div className="space-y-2">
+                  <Label htmlFor="product-weight">Weight (optional)</Label>
+                  <Input
+                    id="product-weight"
+                    type="number"
+                    min="0.001"
+                    step="0.001"
+                    placeholder={variantWeightText(parentWeightUnit)}
+                    {...register("individualWeight")}
+                  />
+                  {errors.individualWeight && (
+                    <p className="text-sm font-medium text-destructive">
+                      {errors.individualWeight.message}
+                    </p>
+                  )}
+                </div>
+              )}
+              {!hasVariants && (
+                <div className="space-y-2">
+                  <Label htmlFor="product-weight-unit">Weight Unit</Label>
+                  <Select id="product-weight-unit" {...register("weightUnit")}>
+                    {weightUnitOptions.map((unit) => (
+                      <option key={unit} value={unit}>{unitLabel(unit)}</option>
+                    ))}
+                  </Select>
+                  {errors.weightUnit && (
+                    <p className="text-sm font-medium text-destructive">{errors.weightUnit.message}</p>
+                  )}
+                </div>
+              )}
+              {!hasVariants && (<div className="space-y-2">
                 <Label requiredMark>Opening Stock</Label>
                 <Input
                   type="number"
+                  step="0.001"
                   {...register("openingStock")}
-                  disabled={Boolean(initialProduct) || hasVariants}
                 />
                 {errors.openingStock && (
                   <p className="text-sm font-medium text-destructive">{errors.openingStock.message}</p>
                 )}
+              </div>)}
+              <div className="space-y-2">
+                <Label requiredMark>GST Rate (%)</Label>
+                <Select {...register("gstRate")}>
+                  {!settings.taxRates.includes(parentGstRate) && (
+                    <option value={parentGstRate}>{parentGstRate}% GST</option>
+                  )}
+                  {settings.taxRates.map((rate) => (
+                    <option key={rate} value={rate}>{rate}% GST</option>
+                  ))}
+                </Select>
+                {errors.gstRate && <p className="text-sm font-medium text-destructive">{errors.gstRate.message}</p>}
+                {hasVariants && <p className="text-xs text-muted-foreground">Applies to all variants.</p>}
               </div>
               <div className="space-y-2">
-                <Label requiredMark>Minimum Stock Alert</Label>
-                <Input type="number" {...register("minStock")} />
-                {errors.minStock && (
-                  <p className="text-sm font-medium text-destructive">{errors.minStock.message}</p>
-                )}
+                <Label requiredMark>Minimum Stock</Label>
+                <Input type="number" min="0" step="1" {...register("minStock")} />
+                {errors.minStock && <p className="text-sm font-medium text-destructive">{errors.minStock.message}</p>}
+                {hasVariants && <p className="text-xs text-muted-foreground">Shared threshold for each variant.</p>}
               </div>
             </div>
 
@@ -382,10 +648,15 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                 />
                 <span className="text-[15px] font-medium">Enable Expiry Tracking</span>
               </div>
-              {expiryTracking && (
+              {(expiryTracking || Boolean(initialProduct)) && (
                 <div className="flex items-center gap-3">
                   <Label>Expiry Date</Label>
-                  <Input type="date" className="w-48" {...register("expiryDate")} />
+                  <Input
+                    type="date"
+                    className="w-48"
+                    disabled={!expiryTracking}
+                    {...register("expiryDate")}
+                  />
                 </div>
               )}
             </div>
@@ -468,53 +739,34 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
       </div>
 
       {/* Product Variants Section */}
+      {hasVariants && (
       <Card className="min-w-0">
-        <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <CardHeader>
           <div>
             <CardTitle>Product Variants (Size, Weight, Colour, Packaging)</CardTitle>
             <CardDescription>
-              Each sellable variant maintains its own unique SKU, unique barcode, pricing, and stock.
+              Enter each variant weight or quantity and select its unit beside the value.
             </CardDescription>
-          </div>
-          <div className="flex shrink-0 items-center gap-2.5">
-            <Switch
-              checked={hasVariants}
-              onCheckedChange={(val) => {
-                setValue("hasVariants", val);
-                if (val && fields.length === 0) {
-                  append({
-                    sku: `${watch("sku") || "SKU"}-V1`,
-                    barcode: "",
-                    barcodeType: "CODE128",
-                    size: "",
-                    weight: "",
-                    color: "",
-                    packagingQty: "",
-                    purchasePrice: watch("purchasePrice") || 0,
-                    sellingPrice: watch("sellingPrice") || 1,
-                    mrp: watch("mrp") || 1,
-                    currentStock: 0,
-                    minStock: watch("minStock") || 10,
-                    status: "ACTIVE",
-                  });
-                }
-              }}
-              label="Enable variants"
-            />
-            <span className="text-[15px] font-medium">Has Variants</span>
+            {errors.variants?.message && (
+              <p className="text-sm font-medium text-destructive">{errors.variants.message}</p>
+            )}
           </div>
         </CardHeader>
 
         {hasVariants && (
           <CardContent className="space-y-4">
-            {fields.map((field, index) => (
-              <div
+            {fields.map((field, index) => {
+              const weightUnit = watch(`variants.${index}.weightUnit`) || "";
+              return <div
                 key={field.id}
                 className="grid min-w-0 grid-cols-1 gap-4 rounded-md border border-border bg-muted/20 p-4 sm:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0"
               >
                 <div className="space-y-1.5">
                   <Label requiredMark>Variant SKU</Label>
-                  <Input {...register(`variants.${index}.sku`)} placeholder="SKU-V1" />
+                  <Input {...register(`variants.${index}.sku`)} placeholder={`${parentSku}-V${index + 1}`} />
+                  {errors.variants?.[index]?.sku && (
+                    <p className="text-sm font-medium text-destructive">{errors.variants[index]?.sku?.message}</p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label>Barcode (blank=auto)</Label>
@@ -525,8 +777,37 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                   <Input {...register(`variants.${index}.size`)} placeholder="M / L" />
                 </div>
                 <div className="space-y-1.5">
-                  <Label>Weight</Label>
-                  <Input {...register(`variants.${index}.weight`)} placeholder="500g" />
+                  <Label requiredMark>Weight / Quantity</Label>
+                  <div className="flex min-w-0 gap-2">
+                    <Input
+                      type="number"
+                      min="0.001"
+                      step="0.001"
+                      {...register(`variants.${index}.individualWeight`)}
+                      placeholder={variantWeightText(weightUnit)}
+                      className="min-w-0"
+                    />
+                    <Select
+                      {...register(`variants.${index}.weightUnit`)}
+                      className="w-32 shrink-0"
+                      aria-label="Variant weight unit"
+                    >
+                      <option value="">Unit</option>
+                      {unitOptions.map((unit) => (
+                        <option key={unit} value={unit}>{unitLabel(unit)}</option>
+                      ))}
+                    </Select>
+                  </div>
+                  {errors.variants?.[index]?.individualWeight && (
+                    <p className="text-sm font-medium text-destructive">
+                      {errors.variants[index]?.individualWeight?.message}
+                    </p>
+                  )}
+                  {errors.variants?.[index]?.weightUnit && (
+                    <p className="text-sm font-medium text-destructive">
+                      {errors.variants[index]?.weightUnit?.message}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label>Colour</Label>
@@ -534,7 +815,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                 </div>
                 <div className="space-y-1.5">
                   <Label>Pack Qty</Label>
-                  <Input {...register(`variants.${index}.packagingQty`)} placeholder="1 Box" />
+                  <Input type="number" step="0.001" {...register(`variants.${index}.packQuantity`)} placeholder="1" />
                 </div>
                 <div className="space-y-1.5">
                   <Label requiredMark>Cost Price</Label>
@@ -558,11 +839,23 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                       className="min-w-0"
                     />
                   </div>
+                  {errors.variants?.[index]?.mrp && (
+                    <p className="text-sm font-medium text-destructive">
+                      {errors.variants[index]?.mrp?.message}
+                    </p>
+                  )}
                 </div>
                 <div className="flex min-w-0 items-end gap-2 sm:col-span-2 xl:col-span-4">
                   <div className="space-y-1.5 w-40">
-                    <Label>Opening Stock</Label>
-                    <Input type="number" {...register(`variants.${index}.currentStock`)} />
+                    <Label>Opening Stock ({parentUnit})</Label>
+                    <Input type="number" step="0.001" {...register(`variants.${index}.currentStock`)} />
+                  </div>
+                  <div className="space-y-1.5 w-40">
+                    <Label>Variant Status</Label>
+                    <Select {...register(`variants.${index}.status`)}>
+                      <option value="ACTIVE">Active</option>
+                      <option value="INACTIVE">Inactive</option>
+                    </Select>
                   </div>
                   <Button
                     type="button"
@@ -575,7 +868,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                   </Button>
                 </div>
               </div>
-            ))}
+            })}
 
             <Button
               type="button"
@@ -583,18 +876,26 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
               size="sm"
               onClick={() =>
                 append({
-                  sku: `${watch("sku") || "SKU"}-V${fields.length + 1}`,
+                  sku: generateVariantSku(
+                    parentSku,
+                    fields.reduce((max, _, index) => {
+                      const sequence = Number(getValues(`variants.${index}.sku`).match(/-V(\d+)$/i)?.[1]) || index + 1;
+                      return Math.max(max, sequence);
+                    }, 0) + 1,
+                  ),
                   barcode: "",
                   barcodeType: "CODE128",
                   size: "",
                   weight: "",
+                  individualWeight: 0,
+                  unit: parentUnit,
+                  weightUnit: settings.productUnits[0] || parentUnit,
                   color: "",
                   packagingQty: "",
                   purchasePrice: watch("purchasePrice") || 0,
                   sellingPrice: watch("sellingPrice") || 1,
                   mrp: watch("mrp") || 1,
                   currentStock: 0,
-                  minStock: watch("minStock") || 10,
                   status: "ACTIVE",
                 })
               }
@@ -605,6 +906,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
           </CardContent>
         )}
       </Card>
+      )}
 
       <div className="flex items-center justify-end gap-3">
         {onCancel && (

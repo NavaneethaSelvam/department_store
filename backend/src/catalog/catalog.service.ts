@@ -8,6 +8,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import { randomUUID } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
 import { JwtPayload } from '../auth/auth.types';
+import { formatDateOnly } from '../common/date.util';
 import {
   extractFirstRow,
   resolveCanonicalSellableKey,
@@ -56,6 +57,88 @@ export class CatalogService implements ProductCatalogPort {
     return `DZ${suffix}`;
   }
 
+  private generateProductSku(brandName: string, productName: string): string {
+    const prefix = (value: string) =>
+      value.normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9]/g, '')
+        .slice(0, 3)
+        .toUpperCase() || 'PRD';
+    return `${prefix(brandName)}-${prefix(productName)}-001`;
+  }
+
+  private normalizeProductUnit(unit: unknown): string {
+    const value = String(unit ?? '').trim().toLowerCase();
+    if (value === 'kg' || value.includes('kilogram')) return 'kg';
+    if (value === 'g' || value === 'gram' || value.includes('gram')) return 'g';
+    if (value === 'bundle') return 'Bundle';
+    return String(unit ?? '').trim();
+  }
+
+  private storedWeightUnit(unit: unknown): string | null {
+    const normalized = this.normalizeProductUnit(unit);
+    return normalized || null;
+  }
+
+  private validateVariantInput(variant: {
+    sku?: string;
+    individualWeight?: number;
+    gstRate?: number;
+    minStock?: number;
+    sellingPrice: number;
+    mrp: number;
+  }): void {
+    if (!Number.isFinite(Number(variant.individualWeight)) || Number(variant.individualWeight) <= 0) {
+      throw new BadRequestException(`Individual weight or quantity must be greater than zero for variant ${variant.sku ?? ''}`);
+    }
+    if (variant.gstRate !== undefined &&
+      (!Number.isFinite(Number(variant.gstRate)) || Number(variant.gstRate) < 0 || Number(variant.gstRate) > 100)) {
+      throw new BadRequestException(`GST rate is invalid for variant ${variant.sku ?? ''}`);
+    }
+    if (variant.minStock !== undefined &&
+      (!Number.isFinite(Number(variant.minStock)) || Number(variant.minStock) < 0)) {
+      throw new BadRequestException(`Minimum stock cannot be negative for variant ${variant.sku ?? ''}`);
+    }
+    if (variant.mrp < variant.sellingPrice) {
+      throw new BadRequestException(`MRP cannot be less than Selling Price for variant ${variant.sku ?? ''}`);
+    }
+  }
+
+  private formatVariantWeight(value: unknown, unit: unknown): string | undefined {
+    const amount = Number(value);
+    if (!Number.isFinite(amount) || amount <= 0) return undefined;
+    const weightUnit = this.normalizeProductUnit(unit);
+    if (weightUnit === 'kg') return `${amount}kg`;
+    if (weightUnit === 'g') return `${amount}g`;
+    if (weightUnit === 'Bundle') return `${amount} per bundle`;
+    return `${amount}${weightUnit}`;
+  }
+
+  private formatVariantName(variant: {
+    sku: string;
+    size?: string;
+    weight?: string;
+    individualWeight?: number;
+    unit?: string;
+    weightUnit?: string;
+    color?: string;
+    packagingQty?: string;
+  }): string {
+    const weight =
+      variant.weight?.trim() ||
+      this.formatVariantWeight(variant.individualWeight, variant.weightUnit ?? variant.unit);
+    return (
+      [
+        variant.size?.trim(),
+        weight,
+        variant.color?.trim(),
+        variant.packagingQty?.trim(),
+      ]
+        .filter(Boolean)
+        .join(' / ') || variant.sku
+    );
+  }
+
   private async ensureUniqueSkuAndBarcode(
     exec: DataSource | EntityManager,
     sku: string,
@@ -63,6 +146,7 @@ export class CatalogService implements ProductCatalogPort {
     excludeProductId?: string,
     excludeVariantId?: string,
   ) {
+    await exec.query('SELECT pg_advisory_xact_lock($1, $2)', [782341, 51001]);
     const prodDup = await exec.query(
       `SELECT id, sku, barcode FROM products
        WHERE (LOWER(sku) = LOWER($1) OR LOWER(barcode) = LOWER($2))
@@ -117,11 +201,15 @@ export class CatalogService implements ProductCatalogPort {
 
     const rows = await this.db.query(
       `SELECT
-         p.id AS product_id, v.id AS variant_id, p.name, p.hsn_code, p.unit, p.gst_rate,
+         p.id AS product_id, v.id AS variant_id, p.name, p.hsn_code, p.unit,
+         p.individual_weight AS p_individual_weight, p.weight_unit AS p_weight_unit, p.gst_rate,
          p.selling_price AS p_selling, p.purchase_price AS p_purchase, p.mrp AS p_mrp,
          p.sku AS p_sku, p.barcode AS p_barcode, p.status AS p_status,
          c.id AS category_id, c.name AS category_name,
          v.sku AS v_sku, v.barcode AS v_barcode, v.size AS v_size, v.weight AS v_weight,
+         v.unit AS v_unit,
+         v.individual_weight AS v_individual_weight, v.weight_unit AS v_weight_unit,
+         v.gst_rate AS v_gst_rate, v.pack_quantity AS v_pack_quantity,
          v.color AS v_color, v.packaging_qty AS v_packaging_qty,
          v.selling_price AS v_selling, v.purchase_price AS v_purchase, v.mrp AS v_mrp,
          v.status AS v_status, COALESCE(i.current_stock, 0) AS stock
@@ -143,11 +231,15 @@ export class CatalogService implements ProductCatalogPort {
 
     const varRows = await this.db.query(
       `SELECT
-         p.id AS product_id, v.id AS variant_id, p.name, p.hsn_code, p.unit, p.gst_rate,
+         p.id AS product_id, v.id AS variant_id, p.name, p.hsn_code, p.unit,
+         p.individual_weight AS p_individual_weight, p.weight_unit AS p_weight_unit, p.gst_rate,
          p.selling_price AS p_selling, p.purchase_price AS p_purchase, p.mrp AS p_mrp,
          p.sku AS p_sku, p.barcode AS p_barcode, p.status AS p_status,
          c.id AS category_id, c.name AS category_name,
          v.sku AS v_sku, v.barcode AS v_barcode, v.size AS v_size, v.weight AS v_weight,
+         v.unit AS v_unit,
+         v.individual_weight AS v_individual_weight, v.weight_unit AS v_weight_unit,
+         v.gst_rate AS v_gst_rate, v.pack_quantity AS v_pack_quantity,
          v.color AS v_color, v.packaging_qty AS v_packaging_qty,
          v.selling_price AS v_selling, v.purchase_price AS v_purchase, v.mrp AS v_mrp,
          v.status AS v_status, COALESCE(i.current_stock, 0) AS stock
@@ -155,7 +247,7 @@ export class CatalogService implements ProductCatalogPort {
        INNER JOIN products p ON p.id = v.product_id
        INNER JOIN categories c ON c.id = p.category_id
        LEFT JOIN inventory_stock i ON i.sellable_key = 'VARIANT:'||v.id
-       WHERE LOWER(v.barcode) = LOWER($1)
+       WHERE LOWER(v.barcode) = LOWER($1) AND p.has_variants = true
        LIMIT 1`,
       [clean],
     );
@@ -163,7 +255,8 @@ export class CatalogService implements ProductCatalogPort {
 
     const prodRows = await this.db.query(
       `SELECT
-         p.id AS product_id, NULL::varchar AS variant_id, p.name, p.hsn_code, p.unit, p.gst_rate,
+         p.id AS product_id, NULL::varchar AS variant_id, p.name, p.hsn_code, p.unit,
+         p.individual_weight AS p_individual_weight, p.weight_unit AS p_weight_unit, p.gst_rate,
          p.selling_price AS p_selling, p.purchase_price AS p_purchase, p.mrp AS p_mrp,
          p.sku AS p_sku, p.barcode AS p_barcode, p.status AS p_status,
          c.id AS category_id, c.name AS category_name,
@@ -171,7 +264,7 @@ export class CatalogService implements ProductCatalogPort {
        FROM products p
        INNER JOIN categories c ON c.id = p.category_id
        LEFT JOIN inventory_stock i ON i.sellable_key = 'PRODUCT:'||p.id
-       WHERE LOWER(p.barcode) = LOWER($1)
+       WHERE LOWER(p.barcode) = LOWER($1) AND p.has_variants = false
        LIMIT 1`,
       [clean],
     );
@@ -186,11 +279,15 @@ export class CatalogService implements ProductCatalogPort {
     if (isVariant) {
       const rows = await this.db.query(
         `SELECT
-           p.id AS product_id, v.id AS variant_id, p.name, p.hsn_code, p.unit, p.gst_rate,
+           p.id AS product_id, v.id AS variant_id, p.name, p.hsn_code, p.unit,
+           p.individual_weight AS p_individual_weight, p.weight_unit AS p_weight_unit, p.gst_rate,
            p.selling_price AS p_selling, p.purchase_price AS p_purchase, p.mrp AS p_mrp,
            p.sku AS p_sku, p.barcode AS p_barcode, p.status AS p_status,
            c.id AS category_id, c.name AS category_name,
            v.sku AS v_sku, v.barcode AS v_barcode, v.size AS v_size, v.weight AS v_weight,
+           v.unit AS v_unit,
+           v.individual_weight AS v_individual_weight, v.weight_unit AS v_weight_unit,
+           v.gst_rate AS v_gst_rate, v.pack_quantity AS v_pack_quantity,
            v.color AS v_color, v.packaging_qty AS v_packaging_qty,
            v.selling_price AS v_selling, v.purchase_price AS v_purchase, v.mrp AS v_mrp,
            v.status AS v_status, COALESCE(i.current_stock, 0) AS stock
@@ -207,7 +304,8 @@ export class CatalogService implements ProductCatalogPort {
 
     const rows = await this.db.query(
       `SELECT
-         p.id AS product_id, NULL::varchar AS variant_id, p.name, p.hsn_code, p.unit, p.gst_rate,
+         p.id AS product_id, NULL::varchar AS variant_id, p.name, p.hsn_code, p.unit,
+         p.individual_weight AS p_individual_weight, p.weight_unit AS p_weight_unit, p.gst_rate,
          p.selling_price AS p_selling, p.purchase_price AS p_purchase, p.mrp AS p_mrp,
          p.sku AS p_sku, p.barcode AS p_barcode, p.status AS p_status,
          c.id AS category_id, c.name AS category_name,
@@ -301,6 +399,9 @@ export class CatalogService implements ProductCatalogPort {
 
     const productIds = rows.map((r: Row) => String(r.id));
     const variantsByProduct = new Map<string, any[]>();
+    const unitByProduct = new Map<string, string>(
+      rows.map((row: Row) => [String(row.id), String(row.unit)] as [string, string]),
+    );
     if (productIds.length > 0) {
       const varRows = await this.db.query(
         `SELECT v.*, COALESCE(i.current_stock, 0) AS current_stock,
@@ -314,7 +415,7 @@ export class CatalogService implements ProductCatalogPort {
       );
       for (const vr of varRows) {
         const list = variantsByProduct.get(String(vr.product_id)) ?? [];
-        list.push(this.toVariant(vr));
+        list.push(this.toVariant(vr, unitByProduct.get(String(vr.product_id))));
         variantsByProduct.set(String(vr.product_id), list);
       }
     }
@@ -473,24 +574,28 @@ export class CatalogService implements ProductCatalogPort {
   }
 
   async createProduct(dto: ProductDto, actor?: JwtPayload, correlationId?: string) {
+    if (dto.hasVariants && (!dto.variants || dto.variants.length === 0)) {
+      throw new BadRequestException('At least one variant is required when Has Variants is enabled');
+    }
     if (dto.mrp < dto.sellingPrice) {
       throw new BadRequestException('MRP cannot be less than Selling Price');
     }
 
-    const sku = text(dto.sku) || `SKU-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const requestedSku = text(dto.sku);
     const barcode = text(dto.barcode) || this.generateInternalBarcode();
     const productId = id('PRD');
 
     return this.db.transaction(async (m) => {
       const [catRows, brandRows] = await Promise.all([
         m.query('SELECT id, status FROM categories WHERE id = $1 LIMIT 1', [dto.categoryId]),
-        m.query('SELECT id, status FROM brands WHERE id = $1 LIMIT 1', [dto.brandId]),
+        m.query('SELECT id, name, status FROM brands WHERE id = $1 LIMIT 1', [dto.brandId]),
       ]);
       if (!catRows[0]) throw new NotFoundException('Category not found');
       if (catRows[0].status !== 'ACTIVE') throw new BadRequestException('Selected category is inactive');
       if (!brandRows[0]) throw new NotFoundException('Brand not found');
       if (brandRows[0].status !== 'ACTIVE') throw new BadRequestException('Selected brand is inactive');
 
+      const sku = requestedSku || this.generateProductSku(String(brandRows[0].name), text(dto.name));
       await this.ensureUniqueSkuAndBarcode(m, sku, barcode);
 
       const hasVariants = Boolean(dto.hasVariants && dto.variants && dto.variants.length > 0);
@@ -498,8 +603,8 @@ export class CatalogService implements ProductCatalogPort {
         `INSERT INTO products (
            id, name, category_id, subcategory_id, brand_id, hsn_code, sku, barcode, barcode_type,
            purchase_price, selling_price, mrp, gst_rate, unit, min_stock, image_url, status,
-           expiry_tracking, expiry_date, has_variants
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+           expiry_tracking, expiry_date, has_variants, individual_weight, weight_unit
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
         [
           productId,
           text(dto.name),
@@ -513,7 +618,7 @@ export class CatalogService implements ProductCatalogPort {
           money(dto.purchasePrice),
           money(dto.sellingPrice),
           money(dto.mrp),
-          money(dto.gstRate),
+          money(dto.gstRate ?? 0),
           text(dto.unit, 'Piece'),
           Number(dto.minStock ?? 0),
           dto.imageUrl?.trim() || null,
@@ -521,14 +626,16 @@ export class CatalogService implements ProductCatalogPort {
           Boolean(dto.expiryTracking),
           dto.expiryTracking && dto.expiryDate ? dto.expiryDate : null,
           hasVariants,
+          dto.individualWeight ?? null,
+          text(dto.weightUnit) || null,
         ],
       );
 
       if (hasVariants && dto.variants) {
         for (const v of dto.variants) {
-          if (v.mrp < v.sellingPrice) {
-            throw new BadRequestException(`MRP cannot be less than Selling Price for variant ${v.sku}`);
-          }
+          this.validateVariantInput(v);
+          const variantUnit = text(dto.unit) || text(v.unit);
+          const weightUnit = text(v.weightUnit) || text(v.unit) || variantUnit;
           const varId = id('VAR');
           const vSku = text(v.sku);
           const vBarcode = text(v.barcode) || this.generateInternalBarcode();
@@ -536,8 +643,9 @@ export class CatalogService implements ProductCatalogPort {
           await m.query(
             `INSERT INTO product_variants (
                id, product_id, sku, barcode, barcode_type, size, weight, color, packaging_qty,
-               purchase_price, selling_price, mrp, min_stock, status
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+               purchase_price, selling_price, mrp, min_stock, status,
+               individual_weight, weight_unit, unit, gst_rate, pack_quantity, variant_name
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
             [
               varId,
               productId,
@@ -545,14 +653,20 @@ export class CatalogService implements ProductCatalogPort {
               vBarcode,
               v.barcodeType ?? 'CODE128',
               v.size?.trim() || null,
-              v.weight?.trim() || null,
+              v.weight?.trim() || this.formatVariantWeight(v.individualWeight, weightUnit) || null,
               v.color?.trim() || null,
               v.packagingQty?.trim() || null,
               money(v.purchasePrice),
               money(v.sellingPrice),
               money(v.mrp),
-              Number(v.minStock ?? dto.minStock ?? 0),
+              Number(dto.minStock ?? v.minStock ?? 0),
               v.status ?? 'ACTIVE',
+              v.individualWeight ?? null,
+              this.storedWeightUnit(weightUnit),
+              variantUnit,
+              money(dto.gstRate ?? v.gstRate ?? 0),
+              v.packQuantity ?? null,
+              this.formatVariantName({ ...v, sku: vSku, unit: variantUnit, weightUnit }),
             ],
           );
           await this.inventory.ensureStockRecord(m, {
@@ -598,12 +712,22 @@ export class CatalogService implements ProductCatalogPort {
     correlationId?: string,
   ) {
     return this.db.transaction(async (m) => {
+      if (dto.hasVariants === true && (!dto.variants || dto.variants.length === 0)) {
+        const variantCount = await m.query(
+          'SELECT COUNT(*)::int AS count FROM product_variants WHERE product_id = $1',
+          [entityId],
+        );
+        if (Number(variantCount[0]?.count ?? 0) === 0) {
+          throw new BadRequestException('At least one variant is required when Has Variants is enabled');
+        }
+      }
       const existing = await m.query('SELECT * FROM products WHERE id = $1 FOR UPDATE', [entityId]);
       if (!existing[0]) throw new NotFoundException('Product not found');
       const cur = existing[0];
 
       const nextSelling = dto.sellingPrice ?? Number(cur.selling_price);
       const nextMrp = dto.mrp ?? Number(cur.mrp);
+      const nextHasVariants = Boolean(dto.hasVariants ?? cur.has_variants);
       if (nextMrp < nextSelling) {
         throw new BadRequestException('MRP cannot be less than Selling Price');
       }
@@ -638,6 +762,8 @@ export class CatalogService implements ProductCatalogPort {
       if (dto.mrp !== undefined) pushField('mrp', money(dto.mrp));
       if (dto.gstRate !== undefined) pushField('gst_rate', money(dto.gstRate));
       if (dto.unit !== undefined) pushField('unit', text(dto.unit));
+      if (dto.weightUnit !== undefined) pushField('weight_unit', text(dto.weightUnit));
+      if (dto.individualWeight !== undefined) pushField('individual_weight', dto.individualWeight);
       if (dto.minStock !== undefined) pushField('min_stock', Number(dto.minStock));
       if (dto.imageUrl !== undefined) pushField('image_url', dto.imageUrl?.trim() || null);
       if (dto.expiryTracking !== undefined) pushField('expiry_tracking', Boolean(dto.expiryTracking));
@@ -652,50 +778,84 @@ export class CatalogService implements ProductCatalogPort {
         );
       }
 
+      if (dto.openingStock !== undefined && !Boolean(dto.hasVariants ?? cur.has_variants)) {
+        await this.inventory.setSellableStock(m, {
+          productId: entityId,
+          quantity: Number(dto.openingStock),
+          actor,
+          reference: text(dto.sku ?? cur.sku),
+          correlationId,
+        });
+      }
+
       if (dto.variants) {
+        const savedVariantIds: string[] = [];
         for (const v of dto.variants) {
-          if (v.mrp < v.sellingPrice) {
-            throw new BadRequestException(`MRP cannot be less than Selling Price for variant ${v.sku}`);
-          }
+          this.validateVariantInput(v);
           const existsVar =
             v.id && !v.id.startsWith('VAR-NEW-')
               ? await m.query('SELECT id FROM product_variants WHERE id = $1 AND product_id = $2 LIMIT 1', [v.id, entityId])
               : [];
 
           if (existsVar[0]) {
+            savedVariantIds.push(v.id!);
+            const variantUnit = text(dto.unit) || text(v.unit) || cur.unit;
+            const weightUnit = text(v.weightUnit) || text(v.unit) || variantUnit;
             const vBarcode = text(v.barcode) || this.generateInternalBarcode();
             await this.ensureUniqueSkuAndBarcode(m, text(v.sku), vBarcode, undefined, v.id);
             await m.query(
               `UPDATE product_variants
                SET sku = $1, barcode = $2, barcode_type = $3, size = $4, weight = $5, color = $6,
                    packaging_qty = $7, purchase_price = $8, selling_price = $9, mrp = $10, min_stock = $11,
-                   status = $12, updated_at = now()
-               WHERE id = $13`,
+                   status = $12, individual_weight = $13, weight_unit = $14,
+                   unit = $15, gst_rate = $16, pack_quantity = $17, variant_name = $18,
+                   updated_at = now()
+               WHERE id = $19`,
               [
                 text(v.sku),
                 vBarcode,
                 v.barcodeType ?? 'CODE128',
                 v.size?.trim() || null,
-                v.weight?.trim() || null,
+                v.weight?.trim() || this.formatVariantWeight(v.individualWeight, weightUnit) || null,
                 v.color?.trim() || null,
                 v.packagingQty?.trim() || null,
                 money(v.purchasePrice),
                 money(v.sellingPrice),
                 money(v.mrp),
-                Number(v.minStock ?? 0),
+                Number(dto.minStock ?? v.minStock ?? 0),
                 v.status ?? 'ACTIVE',
+                v.individualWeight ?? null,
+                this.storedWeightUnit(weightUnit),
+                variantUnit,
+                money(dto.gstRate ?? v.gstRate ?? 0),
+                v.packQuantity ?? null,
+                this.formatVariantName({ ...v, sku: text(v.sku), unit: variantUnit, weightUnit }),
                 v.id,
               ],
             );
+            if (v.currentStock !== undefined) {
+              await this.inventory.setSellableStock(m, {
+                productId: entityId,
+                variantId: v.id,
+                quantity: Number(v.currentStock),
+                actor,
+                reference: text(v.sku),
+                correlationId,
+              });
+            }
           } else {
+            const variantUnit = text(dto.unit) || text(v.unit) || cur.unit;
+            const weightUnit = text(v.weightUnit) || text(v.unit) || variantUnit;
             const newVarId = id('VAR');
+            savedVariantIds.push(newVarId);
             const vBarcode = text(v.barcode) || this.generateInternalBarcode();
             await this.ensureUniqueSkuAndBarcode(m, text(v.sku), vBarcode);
             await m.query(
               `INSERT INTO product_variants (
                  id, product_id, sku, barcode, barcode_type, size, weight, color, packaging_qty,
-                 purchase_price, selling_price, mrp, min_stock, status
-               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+                 purchase_price, selling_price, mrp, min_stock, status,
+                 individual_weight, weight_unit, unit, gst_rate, pack_quantity, variant_name
+               ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
               [
                 newVarId,
                 entityId,
@@ -703,14 +863,20 @@ export class CatalogService implements ProductCatalogPort {
                 vBarcode,
                 v.barcodeType ?? 'CODE128',
                 v.size?.trim() || null,
-                v.weight?.trim() || null,
+                v.weight?.trim() || this.formatVariantWeight(v.individualWeight, weightUnit) || null,
                 v.color?.trim() || null,
                 v.packagingQty?.trim() || null,
                 money(v.purchasePrice),
                 money(v.sellingPrice),
                 money(v.mrp),
-                Number(v.minStock ?? 0),
+                Number(dto.minStock ?? v.minStock ?? 0),
                 v.status ?? 'ACTIVE',
+                v.individualWeight ?? null,
+                this.storedWeightUnit(weightUnit),
+                variantUnit,
+                money(dto.gstRate ?? v.gstRate ?? 0),
+                v.packQuantity ?? null,
+                this.formatVariantName({ ...v, sku: text(v.sku), unit: variantUnit, weightUnit }),
               ],
             );
             await this.inventory.ensureStockRecord(m, {
@@ -722,6 +888,55 @@ export class CatalogService implements ProductCatalogPort {
             });
           }
         }
+        if (nextHasVariants && (dto.gstRate !== undefined || dto.minStock !== undefined)) {
+          const sharedFields: string[] = [];
+          const sharedValues: unknown[] = [];
+          if (dto.gstRate !== undefined) {
+            sharedValues.push(money(dto.gstRate));
+            sharedFields.push(`gst_rate = $${sharedValues.length}`);
+          }
+          if (dto.minStock !== undefined) {
+            sharedValues.push(Number(dto.minStock));
+            sharedFields.push(`min_stock = $${sharedValues.length}`);
+          }
+          sharedValues.push(entityId);
+          await m.query(
+            `UPDATE product_variants SET ${sharedFields.join(', ')}, updated_at = now()
+             WHERE product_id = $${sharedValues.length}`,
+            sharedValues,
+          );
+        }
+        if (savedVariantIds.length > 0) {
+          await m.query(
+            `UPDATE product_variants SET status = 'INACTIVE', updated_at = now()
+             WHERE product_id = $1 AND id <> ALL($2::varchar[])`,
+            [entityId, savedVariantIds],
+          );
+        } else {
+          await m.query(
+            `UPDATE product_variants SET status = 'INACTIVE', updated_at = now()
+             WHERE product_id = $1`,
+            [entityId],
+          );
+        }
+      }
+      if (!dto.variants && nextHasVariants && (dto.gstRate !== undefined || dto.minStock !== undefined)) {
+        const sharedFields: string[] = [];
+        const sharedValues: unknown[] = [];
+        if (dto.gstRate !== undefined) {
+          sharedValues.push(money(dto.gstRate));
+          sharedFields.push(`gst_rate = $${sharedValues.length}`);
+        }
+        if (dto.minStock !== undefined) {
+          sharedValues.push(Number(dto.minStock));
+          sharedFields.push(`min_stock = $${sharedValues.length}`);
+        }
+        sharedValues.push(entityId);
+        await m.query(
+          `UPDATE product_variants SET ${sharedFields.join(', ')}, updated_at = now()
+           WHERE product_id = $${sharedValues.length}`,
+          sharedValues,
+        );
       }
 
       const full = await this.findProductById(entityId, m);
@@ -1033,24 +1248,40 @@ export class CatalogService implements ProductCatalogPort {
   }
 
   async createVariant(body: VariantDto, actor?: JwtPayload, correlationId?: string) {
-    if (body.mrp < body.sellingPrice) {
-      throw new BadRequestException('MRP cannot be less than Selling Price');
-    }
+    this.validateVariantInput(body);
     const varId = id('VAR');
-    const sku = text(body.sku) || `SKU-${randomUUID().slice(0, 8).toUpperCase()}`;
     const barcode = text(body.barcode) || this.generateInternalBarcode();
 
     return this.db.transaction(async (m) => {
-      const prodRows = await m.query('SELECT id FROM products WHERE id = $1 LIMIT 1', [body.productId]);
+      const prodRows = await m.query(
+        'SELECT id, unit, sku, gst_rate, min_stock FROM products WHERE id = $1 FOR UPDATE',
+        [body.productId],
+      );
       if (!prodRows[0]) throw new NotFoundException('Parent product not found');
+      const currentVariants = await m.query(
+        'SELECT sku FROM product_variants WHERE product_id = $1',
+        [body.productId],
+      );
+      const variantPrefix = `${String(prodRows[0].sku)}-V`.toLowerCase();
+      const nextSequence = currentVariants.reduce((max: number, row: Row) => {
+        const currentSku = String(row.sku);
+        const match = currentSku.toLowerCase().startsWith(variantPrefix)
+          ? currentSku.match(/-V(\d+)$/i)
+          : null;
+        return Math.max(max, Number(match?.[1] ?? 0));
+      }, 0) + 1;
+      const sku = text(body.sku) || `${String(prodRows[0].sku).toUpperCase()}-V${nextSequence}`;
+      const variantUnit = String(prodRows[0].unit);
+      const weightUnit = text(body.weightUnit) || text(body.unit) || variantUnit;
 
       await this.ensureUniqueSkuAndBarcode(m, sku, barcode);
 
       const rows = await m.query(
         `INSERT INTO product_variants (
            id, product_id, sku, barcode, barcode_type, size, weight, color, packaging_qty,
-           purchase_price, selling_price, mrp, min_stock, status
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+           purchase_price, selling_price, mrp, min_stock, status,
+           individual_weight, weight_unit, unit, gst_rate, pack_quantity, variant_name
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *`,
         [
           varId,
           body.productId,
@@ -1058,14 +1289,20 @@ export class CatalogService implements ProductCatalogPort {
           barcode,
           body.barcodeType ?? 'CODE128',
           body.size?.trim() || null,
-          body.weight?.trim() || null,
+          body.weight?.trim() || this.formatVariantWeight(body.individualWeight, weightUnit) || null,
           body.color?.trim() || null,
           body.packagingQty?.trim() || null,
           money(body.purchasePrice),
           money(body.sellingPrice),
           money(body.mrp),
-          Number(body.minStock ?? 0),
+          Number(prodRows[0].min_stock ?? body.minStock ?? 0),
           body.status ?? 'ACTIVE',
+          body.individualWeight ?? null,
+          this.storedWeightUnit(weightUnit),
+          variantUnit,
+          money(prodRows[0].gst_rate ?? body.gstRate ?? 0),
+          body.packQuantity ?? null,
+          this.formatVariantName({ ...body, sku, unit: variantUnit, weightUnit }),
         ],
       );
 
@@ -1080,7 +1317,10 @@ export class CatalogService implements ProductCatalogPort {
         reference: sku,
       });
 
-      const created = this.toVariant({ ...rows[0], current_stock: body.currentStock ?? 0 });
+      const created = this.toVariant(
+        { ...rows[0], current_stock: body.currentStock ?? 0 },
+        variantUnit,
+      );
       await this.audit.log(
         {
           user: actor,
@@ -1119,7 +1359,7 @@ export class CatalogService implements ProductCatalogPort {
        ORDER BY v.sku ASC`,
       [productId],
     );
-    return this.toProduct(rows[0], varRows.map((vr: Row) => this.toVariant(vr)));
+    return this.toProduct(rows[0], varRows.map((vr: Row) => this.toVariant(vr, rows[0].unit)));
   }
 
   private toCategory(r: Row) {
@@ -1143,7 +1383,30 @@ export class CatalogService implements ProductCatalogPort {
     };
   }
 
-  private toVariant(r: Row) {
+  private toVariant(r: Row, parentUnit?: string) {
+    const individualWeight = r.individual_weight == null ? null : Number(r.individual_weight);
+    const variantUnit = parentUnit || String(r.unit ?? '').trim();
+    const weightUnit = String(r.weight_unit ?? '').trim() || String(r.unit ?? '').trim() || variantUnit;
+    const normalizedWeightUnit = this.normalizeProductUnit(weightUnit);
+    const stock = Number(r.current_stock ?? 0);
+    let totalWeight: number | null = null;
+    let totalWeightUnit: string | null = null;
+    if (individualWeight != null && Number.isFinite(individualWeight) && normalizedWeightUnit) {
+      if (normalizedWeightUnit === 'g') {
+        const grams = individualWeight * stock;
+        totalWeight = grams >= 1000 ? grams / 1000 : grams;
+        totalWeightUnit = grams >= 1000 ? 'kg' : 'g';
+      } else if (normalizedWeightUnit === 'kg') {
+        totalWeight = individualWeight * stock;
+        totalWeightUnit = 'kg';
+      } else if (normalizedWeightUnit === 'Bundle') {
+        totalWeight = individualWeight * stock;
+        totalWeightUnit = 'items';
+      } else {
+        totalWeight = individualWeight * stock;
+        totalWeightUnit = normalizedWeightUnit;
+      }
+    }
     return {
       id: String(r.id),
       productId: String(r.product_id),
@@ -1151,21 +1414,54 @@ export class CatalogService implements ProductCatalogPort {
       barcode: String(r.barcode),
       barcodeType: r.barcode_type,
       size: r.size ?? undefined,
-      weight: r.weight ?? undefined,
+      weight: individualWeight == null
+        ? r.weight ?? undefined
+        : this.formatVariantWeight(individualWeight, weightUnit),
+      individualWeight: individualWeight,
+      unit: variantUnit,
+      weightUnit,
+      gstRate: r.gst_rate == null ? undefined : Number(r.gst_rate),
+      packQuantity: r.pack_quantity == null ? undefined : Number(r.pack_quantity),
+      totalWeight,
+      totalWeightUnit,
       color: r.color ?? undefined,
       packagingQty: r.packaging_qty ?? undefined,
       purchasePrice: Number(r.purchase_price),
       sellingPrice: Number(r.selling_price),
       mrp: Number(r.mrp),
-      currentStock: Number(r.current_stock ?? 0),
+      currentStock: stock,
       damagedStock: Number(r.damaged_stock ?? 0),
       expiredStock: Number(r.expired_stock ?? 0),
       minStock: Number(r.min_stock ?? 0),
+      totalStockValue: Math.round(stock * Number(r.purchase_price) * 100) / 100,
       status: r.status,
     };
   }
 
   private toProduct(r: Row, variants: any[]) {
+    const sharedVariants = Boolean(r.has_variants)
+      ? variants.map((variant) => ({
+          ...variant,
+          gstRate: Number(r.gst_rate ?? 0),
+          minStock: Number(r.min_stock ?? 0),
+        }))
+      : variants;
+    const activeVariants = sharedVariants.filter((variant) => variant.status === 'ACTIVE');
+    const normalizedUnit = this.normalizeProductUnit(r.unit);
+    const gramWeight = activeVariants.reduce((sum, variant) => {
+      if (variant.individualWeight == null) return sum;
+      if (normalizedUnit === 'g') return sum + variant.individualWeight * variant.currentStock;
+      if (normalizedUnit === 'kg') return sum + variant.individualWeight * 1000 * variant.currentStock;
+      return sum;
+    }, 0);
+    const bundleQuantity = normalizedUnit === 'Bundle'
+      ? activeVariants.reduce((sum, variant) =>
+          sum + Number(variant.individualWeight ?? 0) * Number(variant.currentStock ?? 0), 0)
+      : 0;
+    const totalStockValue = Boolean(r.has_variants)
+      ? activeVariants.reduce((sum, variant) =>
+          sum + Number(variant.purchasePrice ?? 0) * Number(variant.currentStock ?? 0), 0)
+      : Number(r.purchase_price ?? 0) * Number(r.current_stock ?? 0);
     return {
       id: String(r.id),
       name: String(r.name),
@@ -1181,23 +1477,29 @@ export class CatalogService implements ProductCatalogPort {
       mrp: Number(r.mrp),
       gstRate: Number(r.gst_rate),
       unit: String(r.unit),
+      weightUnit: String(r.weight_unit ?? r.unit),
+      individualWeight: r.individual_weight == null ? undefined : Number(r.individual_weight),
       openingStock: 0,
-      currentStock: variants.length > 0
-        ? variants.reduce((sum, v) => sum + Number(v.currentStock ?? 0), 0)
+      currentStock: Boolean(r.has_variants)
+        ? activeVariants.reduce((sum, v) => sum + Number(v.currentStock ?? 0), 0)
         : Number(r.current_stock ?? 0),
-      damagedStock: variants.length > 0
-        ? variants.reduce((sum, v) => sum + Number(v.damagedStock ?? 0), 0)
+      damagedStock: Boolean(r.has_variants)
+        ? activeVariants.reduce((sum, v) => sum + Number(v.damagedStock ?? 0), 0)
         : Number(r.damaged_stock ?? 0),
-      expiredStock: variants.length > 0
-        ? variants.reduce((sum, v) => sum + Number(v.expiredStock ?? 0), 0)
+      expiredStock: Boolean(r.has_variants)
+        ? activeVariants.reduce((sum, v) => sum + Number(v.expiredStock ?? 0), 0)
         : Number(r.expired_stock ?? 0),
       minStock: Number(r.min_stock ?? 0),
+      totalStockValue: Math.round(totalStockValue * 100) / 100,
+      totalWeightGrams: gramWeight || null,
+      totalWeightKg: gramWeight ? gramWeight / 1000 : null,
+      totalBundleItemQuantity: bundleQuantity || null,
       imageUrl: r.image_url ?? undefined,
       status: r.status,
       expiryTracking: Boolean(r.expiry_tracking),
-      expiryDate: r.expiry_date ? String(r.expiry_date).slice(0, 10) : undefined,
+      expiryDate: formatDateOnly(r.expiry_date),
       hasVariants: Boolean(r.has_variants),
-      variants,
+      variants: sharedVariants,
       createdAt: new Date(r.created_at).toISOString(),
       updatedAt: new Date(r.updated_at).toISOString(),
     };
@@ -1205,9 +1507,16 @@ export class CatalogService implements ProductCatalogPort {
 
   private mapCatalog(r: Row): CatalogProductItem {
     const variant = r.variant_id != null;
+    const variantUnit = String(r.v_unit ?? '').trim() || String(r.unit);
+    const weightUnit = String(r.v_weight_unit ?? '').trim() || variantUnit;
+    const weightLabel = r.v_individual_weight != null
+      ? this.formatVariantWeight(r.v_individual_weight, weightUnit)
+      : r.v_weight;
     const variantLabel = variant
-      ? [r.v_size, r.v_weight, r.v_color, r.v_packaging_qty].filter(Boolean).join(' / ') || String(r.v_sku)
-      : null;
+      ? [r.v_size, weightLabel, r.v_color, r.v_packaging_qty].filter(Boolean).join(' / ') || String(r.v_sku)
+      : r.p_individual_weight != null
+        ? this.formatVariantWeight(r.p_individual_weight, r.p_weight_unit ?? r.unit)
+        : null;
     const isActive =
       r.p_status === 'ACTIVE' && (!variant || r.v_status === 'ACTIVE');
 
@@ -1217,14 +1526,18 @@ export class CatalogService implements ProductCatalogPort {
       variantId: r.variant_id ? String(r.variant_id) : null,
       name: String(r.name),
       variantLabel,
+      individualWeight: variant
+        ? (r.v_individual_weight == null ? null : Number(r.v_individual_weight))
+        : (r.p_individual_weight == null ? null : Number(r.p_individual_weight)),
       sku: String(variant ? r.v_sku : r.p_sku),
       barcode: String(variant ? r.v_barcode : r.p_barcode),
       hsnCode: String(r.hsn_code),
-      unit: String(r.unit),
+      unit: variant ? variantUnit : String(r.unit),
+      weightUnit: variant ? weightUnit : String(r.p_weight_unit ?? r.unit),
       sellingPrice: Number(variant ? r.v_selling : r.p_selling),
       mrp: Number(variant ? r.v_mrp : r.p_mrp),
       purchasePrice: Number(variant ? r.v_purchase : r.p_purchase),
-      gstRate: Number(r.gst_rate),
+      gstRate: Number(variant ? (r.v_gst_rate ?? r.gst_rate) : r.gst_rate),
       isActive,
       availableStock: Number(r.stock ?? 0),
       categoryId: String(r.category_id),

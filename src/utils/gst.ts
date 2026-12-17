@@ -1,4 +1,10 @@
-import { CartItem, InvoiceLineItem } from "@/types";
+import {
+  CartItem,
+  DEFAULT_DISCOUNT_SETTINGS,
+  DiscountRuleSettings,
+  DiscountSettings,
+  InvoiceLineItem,
+} from "@/types";
 import { round2 } from "./format";
 
 export interface CartTotalsCalculation {
@@ -17,31 +23,42 @@ export interface CartTotalsCalculation {
   grandTotal: number;
 }
 
-export const MAX_PRODUCT_DISCOUNT_PERCENT = 99;
-export const MAX_PRODUCT_DISCOUNT_AMOUNT = 50;
-export const MAX_BILL_DISCOUNT_PERCENT = 20;
+function formatLimit(value: number): string {
+  return Number(value.toFixed(2)).toString();
+}
 
 export function validateProductDiscount(
   type: "PERCENT" | "FLAT",
   value: number,
-  eligibleAmount: number
+  eligibleAmount: number,
+  rule: DiscountRuleSettings = DEFAULT_DISCOUNT_SETTINGS.individualProduct
 ): string | null {
   if (!Number.isFinite(value) || value < 0) {
     return "Enter a valid non-negative product discount.";
   }
+  if (!rule.enabled) {
+    return value === 0 ? null : "Individual product discounts are disabled.";
+  }
+  if (value === 0) return null;
+  if (type !== rule.type) {
+    return `Only ${rule.type === "PERCENT" ? "percentage" : "flat amount"} individual discounts are allowed.`;
+  }
 
   if (type === "PERCENT") {
-    if (!Number.isInteger(value) || value > MAX_PRODUCT_DISCOUNT_PERCENT) {
-      return "Product discount must be a whole percentage from 0% to 99%.";
+    if (!Number.isInteger(value) || value > 100) {
+      return "Enter a valid whole percentage.";
+    }
+    if (value > rule.maxPercentage) {
+      return `Maximum individual discount is ${formatLimit(rule.maxPercentage)}%.`;
     }
     return null;
   }
 
-  if (value > MAX_PRODUCT_DISCOUNT_AMOUNT) {
-    return "Product discount cannot exceed ₹50 per product.";
+  if (value > rule.maxFlatAmount) {
+    return `Maximum individual flat discount is ₹${formatLimit(rule.maxFlatAmount)}.`;
   }
   if (value > Math.max(0, eligibleAmount)) {
-    return "Product discount cannot exceed the eligible product price.";
+    return "Individual discount cannot exceed the product amount.";
   }
   return null;
 }
@@ -49,16 +66,29 @@ export function validateProductDiscount(
 export function validateBillDiscount(
   type: "PERCENT" | "FLAT",
   value: number,
-  eligibleAmount: number
+  eligibleAmount: number,
+  rule: DiscountRuleSettings = DEFAULT_DISCOUNT_SETTINGS.overallBill
 ): string | null {
   if (!Number.isFinite(value) || value < 0) {
     return "Enter a valid non-negative bill discount.";
   }
-  if (type === "PERCENT" && value > MAX_BILL_DISCOUNT_PERCENT) {
-    return "Maximum bill discount allowed for cashier is 20%.";
+  if (!rule.enabled) {
+    return value === 0 ? null : "Overall bill discounts are disabled.";
   }
-  if (type === "FLAT" && value > Math.max(0, eligibleAmount)) {
-    return "Bill discount cannot exceed the eligible subtotal.";
+  if (value === 0) return null;
+  if (type !== rule.type) {
+    return `Only ${rule.type === "PERCENT" ? "percentage" : "flat amount"} bill discounts are allowed.`;
+  }
+  if (type === "PERCENT" && value > rule.maxPercentage) {
+    return `Maximum bill discount is ${formatLimit(rule.maxPercentage)}%.`;
+  }
+  if (type === "FLAT") {
+    if (value > rule.maxFlatAmount) {
+      return `Maximum bill flat discount is ₹${formatLimit(rule.maxFlatAmount)}.`;
+    }
+    if (value > Math.max(0, eligibleAmount)) {
+      return "Bill discount cannot exceed the eligible subtotal.";
+    }
   }
   return null;
 }
@@ -72,20 +102,23 @@ export function calculateCartTotals(
   items: CartItem[],
   billDiscountType: "PERCENT" | "FLAT",
   billDiscountValue: number,
-  isInterState: boolean
+  isInterState: boolean,
+  discountSettings: DiscountSettings = DEFAULT_DISCOUNT_SETTINGS
 ): CartTotalsCalculation {
+  const productRule = discountSettings.individualProduct;
+  const billRule = discountSettings.overallBill;
   let grossSubtotal = 0;
   let itemDiscountsTotal = 0;
 
   const afterItemDiscount = items.map((item) => {
     const lineGross = round2(Math.max(0, item.unitPrice * item.quantity));
-    const discountValue = Number.isFinite(item.discountValue)
+    const discountValue = productRule.enabled && item.discountType === productRule.type && Number.isFinite(item.discountValue)
       ? Math.max(0, item.discountValue)
       : 0;
     const rawItemDiscount =
       item.discountType === "PERCENT"
-        ? (lineGross * Math.min(MAX_PRODUCT_DISCOUNT_PERCENT, discountValue)) / 100
-        : Math.min(MAX_PRODUCT_DISCOUNT_AMOUNT, discountValue);
+        ? (lineGross * Math.min(productRule.maxPercentage, discountValue)) / 100
+        : Math.min(productRule.maxFlatAmount, discountValue);
     const itemDiscount = round2(Math.min(lineGross, rawItemDiscount));
     const netAfterItem = round2(lineGross - itemDiscount);
 
@@ -99,15 +132,15 @@ export function calculateCartTotals(
     afterItemDiscount.reduce((sum, l) => sum + l.netAfterItem, 0)
   );
 
-  const billDiscountValueSafe = Number.isFinite(billDiscountValue)
+  const billDiscountValueSafe = billRule.enabled && billDiscountType === billRule.type && Number.isFinite(billDiscountValue)
     ? Math.max(0, billDiscountValue)
     : 0;
   const rawBillDiscount =
     billDiscountType === "PERCENT"
       ? (subtotalAfterItemDiscounts *
-          Math.min(MAX_BILL_DISCOUNT_PERCENT, billDiscountValueSafe)) /
+          Math.min(billRule.maxPercentage, billDiscountValueSafe)) /
         100
-      : billDiscountValueSafe;
+      : Math.min(billRule.maxFlatAmount, billDiscountValueSafe);
   const billDiscountAmount = round2(Math.min(subtotalAfterItemDiscounts, rawBillDiscount));
 
   let taxableTotal = 0;

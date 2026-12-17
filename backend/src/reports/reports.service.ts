@@ -815,7 +815,7 @@ export class ReportsService {
          p.unit,
          COALESCE(pv.purchase_price, p.purchase_price)::text AS purchase_price,
          COALESCE(pv.selling_price, p.selling_price)::text AS selling_price,
-         COALESCE(pv.min_stock, p.min_stock)::numeric AS min_stock,
+         p.min_stock::numeric AS min_stock,
          inv.current_stock::numeric AS current_stock,
          inv.damaged_stock::numeric AS damaged_stock,
          inv.expired_stock::numeric AS expired_stock,

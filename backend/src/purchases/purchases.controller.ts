@@ -17,6 +17,18 @@ export class PurchasesController {
     return { success: true, data: await this.service.list(q) };
   }
 
+  @Get('next-supplier-invoice-number')
+  async nextSupplierInvoiceNumber(
+    @Query('purchaseDate') purchaseDate: string | undefined,
+    @Req() r: AuthenticatedRequest,
+  ) {
+    assertPermission(r.user, 'purchases.create');
+    return {
+      success: true,
+      data: await this.service.getNextSupplierInvoiceNumber(purchaseDate),
+    };
+  }
+
   @Get(':id')
   async find(@Param('id') id: string, @Req() r: AuthenticatedRequest) {
     assertPermission(r.user, 'purchases.view');
