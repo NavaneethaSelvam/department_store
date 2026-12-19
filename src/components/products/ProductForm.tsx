@@ -104,13 +104,13 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
           barcode: "",
           barcodeType: settings.defaultBarcodeFormat,
           purchasePrice: 0,
-          sellingPrice: 0,
-          mrp: 0,
+          sellingPrice: undefined,
+          mrp: undefined,
           individualWeight: "",
           weightUnit: "g",
           gstRate: settings.taxRates[2] ?? 12,
           unit: settings.productUnits[0] || "Piece",
-          openingStock: 0,
+          openingStock: undefined,
           minStock: settings.defaultLowStockThreshold,
           imageUrl: "",
           status: "ACTIVE",
@@ -421,7 +421,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                       purchasePrice: watch("purchasePrice") || 0,
                       sellingPrice: watch("sellingPrice") || 1,
                       mrp: watch("mrp") || 1,
-                      currentStock: 0,
+                      currentStock: Number.NaN,
                       status: "ACTIVE",
                     });
                   }
@@ -541,7 +541,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
             {!hasVariants && (
             <div className="grid min-w-0 grid-cols-1 gap-5 pt-3 border-t border-border sm:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0">
               <div className="space-y-2">
-                <Label requiredMark>Purchase Price ({settings.currencySymbol})</Label>
+                <Label>Purchase Price ({settings.currencySymbol})</Label>
                 <Input type="number" step="0.01" {...register("purchasePrice")} />
                 {errors.purchasePrice && (
                   <p className="text-sm font-medium text-destructive">{errors.purchasePrice.message}</p>
@@ -735,6 +735,18 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
               </label>
             </CardContent>
           </Card>
+          {!hasVariants && (
+            <div className="flex items-center justify-end gap-3">
+              {onCancel && (
+                <Button type="button" variant="outline" onClick={onCancel}>
+                  Cancel
+                </Button>
+              )}
+              <Button type="submit" isLoading={isSubmitting}>
+                {initialProduct ? "Update Product" : "Save Product"}
+              </Button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -847,8 +859,13 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                 </div>
                 <div className="flex min-w-0 items-end gap-2 sm:col-span-2 xl:col-span-4">
                   <div className="space-y-1.5 w-40">
-                    <Label>Opening Stock ({parentUnit})</Label>
+                    <Label requiredMark>Opening Stock ({parentUnit})</Label>
                     <Input type="number" step="0.001" {...register(`variants.${index}.currentStock`)} />
+                    {errors.variants?.[index]?.currentStock && (
+                      <p className="text-sm font-medium text-destructive">
+                        {errors.variants[index]?.currentStock?.message}
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1.5 w-40">
                     <Label>Variant Status</Label>
@@ -895,7 +912,7 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
                   purchasePrice: watch("purchasePrice") || 0,
                   sellingPrice: watch("sellingPrice") || 1,
                   mrp: watch("mrp") || 1,
-                  currentStock: 0,
+                  currentStock: Number.NaN,
                   status: "ACTIVE",
                 })
               }
@@ -908,16 +925,18 @@ export function ProductForm({ initialProduct, onSuccess, onCancel }: ProductForm
       </Card>
       )}
 
-      <div className="flex items-center justify-end gap-3">
-        {onCancel && (
-          <Button type="button" variant="outline" onClick={onCancel}>
-            Cancel
+      {hasVariants && (
+        <div className="flex items-center justify-end gap-3">
+          {onCancel && (
+            <Button type="button" variant="outline" onClick={onCancel}>
+              Cancel
+            </Button>
+          )}
+          <Button type="submit" isLoading={isSubmitting}>
+            {initialProduct ? "Update Product" : "Save Product"}
           </Button>
-        )}
-        <Button type="submit" isLoading={isSubmitting}>
-          {initialProduct ? "Update Product" : "Save Product"}
-        </Button>
-      </div>
+        </div>
+      )}
     </form>
   );
 }

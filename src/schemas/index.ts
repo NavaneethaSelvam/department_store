@@ -30,6 +30,16 @@ export const brandSchema = z.object({
   status: z.enum(["ACTIVE", "INACTIVE"]),
 });
 
+const requiredOpeningStock = z.preprocess(
+  (value) =>
+    value === "" || value === null || value === undefined || Number.isNaN(value)
+      ? undefined
+      : value,
+  z.coerce.number({
+    invalid_type_error: "Enter the opening stock",
+  }).min(0, "Enter the opening stock")
+);
+
 export const productVariantSchema = z.object({
   id: z.string().optional(),
   sku: z.string().min(2, "Variant SKU is required"),
@@ -46,7 +56,7 @@ export const productVariantSchema = z.object({
   purchasePrice: z.coerce.number().min(0, "Must be >= 0"),
   sellingPrice: z.coerce.number().min(0.01, "Must be > 0"),
   mrp: z.coerce.number().min(0.01, "Must be > 0"),
-  currentStock: z.coerce.number().min(0, "Cannot be negative"),
+  currentStock: requiredOpeningStock,
   status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),
 }).refine((variant) => variant.mrp >= variant.sellingPrice, {
   message: "MRP cannot be less than Selling Price",
@@ -73,7 +83,7 @@ export const productSchema = z
     gstRate: z.coerce.number().min(0).max(100),
     unit: z.string().min(1, "Unit is required"),
     weightUnit: z.string().min(1, "Select a weight unit").default("g"),
-    openingStock: z.coerce.number().min(0, "Opening stock cannot be negative"),
+    openingStock: requiredOpeningStock,
     minStock: z.coerce.number().int().min(0, "Minimum stock cannot be negative"),
     imageUrl: z.string().optional(),
     status: z.enum(["ACTIVE", "INACTIVE"]).default("ACTIVE"),

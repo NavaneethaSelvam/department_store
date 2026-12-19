@@ -246,6 +246,38 @@ test("Non-variant products can save with or without an optional parent weight", 
   }
 });
 
+test("Opening stock is required and reports a clear validation message", () => {
+  const product = {
+    name: "Rice",
+    categoryId: "CAT-1",
+    brandId: "BR-1",
+    hsnCode: "1006",
+    sku: "RICE-001",
+    purchasePrice: 100,
+    sellingPrice: 120,
+    mrp: 130,
+    gstRate: 5,
+    unit: "Packet",
+    weightUnit: "g",
+    openingStock: "",
+    minStock: 0,
+    status: "ACTIVE",
+    expiryTracking: false,
+    hasVariants: false,
+    variants: [],
+  };
+  const result = productSchema.safeParse(product);
+  assert.equal(result.success, false);
+  if (!result.success) {
+    assert.ok(
+      result.error.issues.some(
+        (issue) => issue.path.join(".") === "openingStock" &&
+          issue.message.includes("Enter the opening stock")
+      )
+    );
+  }
+});
+
 test("Variant sellables inherit the parent GST and minimum stock threshold", () => {
   const product = {
     id: "P-1",
