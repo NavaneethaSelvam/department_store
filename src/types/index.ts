@@ -178,6 +178,52 @@ export interface Product {
   updatedAt: string;
 }
 
+export interface ProductImportVariant {
+  sku: string;
+  barcode?: string;
+  barcodeType?: BarcodeStandard;
+  size?: string;
+  weight?: string;
+  individualWeight: number;
+  weightUnit?: string;
+  unit?: string;
+  packQuantity?: number;
+  color?: string;
+  packagingQty?: string;
+  purchasePrice: number;
+  sellingPrice: number;
+  mrp: number;
+  currentStock?: number;
+  minStock?: number;
+  status?: EntityStatus;
+}
+
+export interface ProductImportRow {
+  name: string;
+  categoryName: string;
+  subcategoryName?: string;
+  brandName: string;
+  hsnCode: string;
+  sku: string;
+  barcode?: string;
+  barcodeType?: BarcodeStandard;
+  purchasePrice: number;
+  sellingPrice: number;
+  mrp: number;
+  individualWeight?: number;
+  weightUnit?: string;
+  gstRate: number;
+  unit: string;
+  openingStock?: number;
+  minStock?: number;
+  imageUrl?: string;
+  status?: EntityStatus;
+  expiryTracking?: boolean;
+  expiryDate?: string;
+  hasVariants?: boolean;
+  variants?: ProductImportVariant[];
+}
+
 export interface SellableItem {
   key: string; // product.id or `${product.id}__${variant.id}`
   productId: string;
@@ -542,6 +588,15 @@ export interface SalesReturn {
   status?: ReturnStatus;
   inventorySyncStatus?: string;
   inventorySyncNote?: string;
+  refund?: {
+    id: string;
+    paymentId?: string;
+    refundMethod: Exclude<PaymentMethod, "SPLIT" | "CREDIT"> | "CREDIT_ADJUSTMENT";
+    amount: number;
+    referenceNumber?: string;
+    refundedBy: string;
+    refundedAt: string;
+  };
   reason: string;
   authorizedBy?: string;
   approvedBy?: string;

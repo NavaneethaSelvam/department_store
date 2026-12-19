@@ -853,9 +853,9 @@ export default function SettingsPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-4">
-                  <p className="text-[11px] text-muted-foreground">
+                  {/* <p className="text-[11px] text-muted-foreground">
                     Discount limits are managed independently in the Discount Settings section.
-                  </p>
+                  </p> */}
                   <div className="flex items-end">
                     <Link href="/users">
                       <Button type="button" variant="outline">

@@ -11,6 +11,7 @@ import {
   PaymentMethod,
   PaymentRecord,
   Product,
+  ProductImportRow,
   ProductVariant,
   PurchaseOrder,
   SaleInvoice,
@@ -217,8 +218,8 @@ export const apiRegistry = {
         url: "/products/bulk-prices",
         data: payload,
       }),
-    import: (rows: Array<Record<string, unknown>>) =>
-      requestApi<{ importedCount: number; products: Product[] }>({
+    import: (rows: ProductImportRow[]) =>
+      requestApi<{ imported: number; skipped: number; errors: string[] }>({
         method: "POST",
         url: "/products/import",
         data: { rows },

@@ -41,6 +41,19 @@ export default function UsersPage() {
   const [editingUser, setEditingUser] = React.useState<User | null>(null);
   const [selectedRole, setSelectedRole] = React.useState<RoleId>("STORE_MANAGER");
   const [passwordInput, setPasswordInput] = React.useState("");
+  const assignedRoleIds = React.useMemo(
+    () =>
+      (Object.keys(roles) as RoleId[]).filter((roleId) =>
+        users.some((user) => user.roleId === roleId)
+      ),
+    [roles, users]
+  );
+
+  React.useEffect(() => {
+    if (assignedRoleIds.length > 0 && !assignedRoleIds.includes(selectedRole)) {
+      setSelectedRole(assignedRoleIds[0]);
+    }
+  }, [assignedRoleIds, selectedRole]);
 
   const {
     register,
@@ -302,6 +315,15 @@ export default function UsersPage() {
             data={users}
             searchPlaceholder="Search staff by name, email, or mobile..."
           />
+        ) : assignedRoleIds.length === 0 ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>No staff roles assigned</CardTitle>
+              <CardDescription>
+                Add a staff account to see its role in the permission matrix.
+              </CardDescription>
+            </CardHeader>
+          </Card>
         ) : (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-4">
             <Card className="lg:col-span-1">
@@ -310,9 +332,10 @@ export default function UsersPage() {
                 <CardDescription>Select a role to inspect or configure permissions</CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
-                {(Object.keys(roles) as RoleId[]).map((roleKey) => {
+                {assignedRoleIds.map((roleKey) => {
                   const r = roles[roleKey];
                   const active = selectedRole === roleKey;
+                  const assignedStaff = users.filter((user) => user.roleId === roleKey);
                   return (
                     <button
                       key={roleKey}
@@ -327,6 +350,9 @@ export default function UsersPage() {
                       <p className="text-[15px] font-semibold">{r.name}</p>
                       <p className="mt-1 text-sm text-muted-foreground">
                         {r.permissions.length} permissions enabled
+                      </p>
+                      <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">
+                        Staff: {assignedStaff.map((user) => user.name).join(", ")}
                       </p>
                     </button>
                   );

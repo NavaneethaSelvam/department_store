@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { ColumnDef } from "@tanstack/react-table";
+import * as XLSX from "xlsx";
 import {
   Download,
   Edit,
@@ -16,10 +17,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { usePosStore } from "@/store/usePosStore";
-import { EntityStatus, Product } from "@/types";
+import { EntityStatus, Product, ProductImportRow, ProductImportVariant } from "@/types";
 import { formatCurrency, formatDateTime } from "@/utils/format";
 import { getSellableItems } from "@/utils/barcode";
-import { exportToExcel, parseExcelFile } from "@/utils/export";
+import { exportToExcel } from "@/utils/export";
 import { apiRegistry } from "@/services/api/endpoints";
 import { DATA_MODE } from "@/services/api/client";
 import { PageHeader } from "@/components/shared/PageHeader";
@@ -142,57 +143,219 @@ export default function ProductsPage() {
   };
 
   const handleDownloadImportTemplate = () => {
-    exportToExcel(
+    const workbook = XLSX.utils.book_new();
+    const productsSheet = XLSX.utils.json_to_sheet([
+      {
+        name: "Colgate Strong Teeth 200g",
+        categoryName: "Personal Care",
+        subcategoryName: "",
+        brandName: "Colgate",
+        hsnCode: "33061020",
+        sku: "COL-ST-200G",
+        barcode: "",
+        barcodeType: "CODE128",
+        purchasePrice: 82,
+        sellingPrice: 98,
+        mrp: 105,
+        gstRate: 18,
+        unit: "Piece",
+        individualWeight: 200,
+        weightUnit: "g",
+        openingStock: 40,
+        minStock: 10,
+        imageUrl: "",
+        status: "ACTIVE",
+        expiryTracking: false,
+        expiryDate: "",
+        hasVariants: false,
+      },
+    ]);
+    XLSX.utils.book_append_sheet(workbook, productsSheet, "Products");
+
+    const variantsSheet = XLSX.utils.aoa_to_sheet([
       [
-        {
-          name: "Colgate Strong Teeth 200g",
-          categoryName: "Personal Care",
-          brandName: "Colgate",
-          hsnCode: "33061020",
-          sku: "COL-ST-200G",
-          barcode: "",
-          purchasePrice: 82,
-          sellingPrice: 98,
-          mrp: 105,
-          gstRate: 18,
-          unit: "Piece",
-          openingStock: 40,
-          minStock: 10,
-        },
+        "productSku",
+        "sku",
+        "barcode",
+        "barcodeType",
+        "size",
+        "weight",
+        "individualWeight",
+        "weightUnit",
+        "unit",
+        "packQuantity",
+        "color",
+        "packagingQty",
+        "purchasePrice",
+        "sellingPrice",
+        "mrp",
+        "openingStock",
+        "minStock",
+        "status",
       ],
-      "product-import-template",
-      "Template"
-    );
+      ["", "", "", "CODE128", "", "", "", "g", "", "", "", "", "", "", "", "", "", "ACTIVE"],
+    ]);
+    XLSX.utils.book_append_sheet(workbook, variantsSheet, "Variants");
+    XLSX.writeFile(workbook, "product-import-template.xlsx");
   };
 
   const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const rawRows = await parseExcelFile(file);
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: "array" });
+      const productsSheetName = workbook.SheetNames.includes("Products")
+        ? "Products"
+        : workbook.SheetNames[0];
+      if (!productsSheetName) {
+        toast.error("Spreadsheet is empty");
+        return;
+      }
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+        workbook.Sheets[productsSheetName],
+        { defval: "" }
+      );
       if (rawRows.length === 0) {
         toast.error("Spreadsheet is empty");
         return;
       }
-      const mapped = rawRows.map((r) => ({
-        name: String(r.name || r["Product Name"] || ""),
-        categoryName: String(r.categoryName || r.Category || "General"),
-        brandName: String(r.brandName || r.Brand || "Generic"),
-        hsnCode: String(r.hsnCode || r["HSN Code"] || "21069099"),
-        sku: String(r.sku || r.SKU || ""),
-        barcode: String(r.barcode || r.Barcode || ""),
-        purchasePrice: Number(r.purchasePrice || r["Purchase Price"] || 0),
-        sellingPrice: Number(r.sellingPrice || r["Selling Price"] || 1),
-        mrp: Number(r.mrp || r.MRP || 1),
-        gstRate: Number(r.gstRate || r["GST Rate %"] || 0),
-        unit: String(r.unit || r.Unit || "Piece"),
-        openingStock: Number(r.openingStock || r["Opening Stock"] || 0),
-        minStock: Number(r.minStock || r["Min Stock"] || 10),
-      }));
+
+      const normalizeHeader = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
+      const readValue = (row: Record<string, unknown>, keys: string[]) => {
+        const normalizedKeys = keys.map(normalizeHeader);
+        const match = Object.entries(row).find(([header]) =>
+          normalizedKeys.includes(normalizeHeader(header))
+        );
+        return match?.[1];
+      };
+      const readText = (row: Record<string, unknown>, ...keys: string[]) => {
+        const value = readValue(row, keys);
+        return value == null ? "" : String(value).trim();
+      };
+      const readNumber = (
+        row: Record<string, unknown>,
+        fallback: number,
+        ...keys: string[]
+      ) => {
+        const value = readValue(row, keys);
+        if (value === undefined || value === null || value === "") return fallback;
+        const parsed = Number(value);
+        if (!Number.isFinite(parsed)) throw new Error(`Invalid number in column "${keys[0]}".`);
+        return parsed;
+      };
+      const readBoolean = (value: unknown) => {
+        if (value === true || value === 1) return true;
+        const normalized = String(value ?? "").trim().toLowerCase();
+        if (!normalized || ["false", "no", "n", "0", "off"].includes(normalized)) return false;
+        if (["true", "yes", "y", "1", "on"].includes(normalized)) return true;
+        throw new Error(`Invalid boolean value "${String(value)}".`);
+      };
+
+      const variantsByProductSku = new Map<string, ProductImportVariant[]>();
+      const variantsSheetName = workbook.SheetNames.find((name) => name.toLowerCase() === "variants");
+      if (variantsSheetName) {
+        const variantRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+          workbook.Sheets[variantsSheetName],
+          { defval: "" }
+        );
+        for (const row of variantRows) {
+          const productSku = readText(row, "productSku", "Product SKU").toUpperCase();
+          const sku = readText(row, "sku", "Variant SKU");
+          if (!productSku && !sku) continue;
+          if (!productSku || !sku) {
+            throw new Error("Every variant row needs both productSku and sku.");
+          }
+          const barcodeType = readText(row, "barcodeType", "Barcode Type") || "CODE128";
+          if (!["CODE128", "EAN13", "EAN8"].includes(barcodeType)) {
+            throw new Error(`Invalid barcodeType for variant ${sku}.`);
+          }
+          const status = readText(row, "status", "Status") || "ACTIVE";
+          if (!["ACTIVE", "INACTIVE"].includes(status)) {
+            throw new Error(`Invalid status for variant ${sku}.`);
+          }
+          const variant: ProductImportVariant = {
+            sku,
+            barcode: readText(row, "barcode", "Barcode") || undefined,
+            barcodeType: barcodeType as ProductImportVariant["barcodeType"],
+            size: readText(row, "size", "Size") || undefined,
+            weight: readText(row, "weight", "Weight") || undefined,
+            individualWeight: readNumber(row, 0, "individualWeight", "Individual Weight", "Weight / Quantity"),
+            weightUnit: readText(row, "weightUnit", "Weight Unit") || undefined,
+            unit: readText(row, "unit", "Unit") || undefined,
+            packQuantity: readNumber(row, 0, "packQuantity", "Pack Qty") || undefined,
+            color: readText(row, "color", "Colour", "Color") || undefined,
+            packagingQty: readText(row, "packagingQty", "Packaging Qty") || undefined,
+            purchasePrice: readNumber(row, 0, "purchasePrice", "Purchase Price", "Cost Price"),
+            sellingPrice: readNumber(row, 0, "sellingPrice", "Selling Price"),
+            mrp: readNumber(row, 0, "mrp", "MRP"),
+            currentStock: readNumber(row, 0, "openingStock", "currentStock", "Opening Stock"),
+            minStock: readNumber(row, 0, "minStock", "Min Stock"),
+            status: status as EntityStatus,
+          };
+          const variants = variantsByProductSku.get(productSku) ?? [];
+          variants.push(variant);
+          variantsByProductSku.set(productSku, variants);
+        }
+      }
+
+      const mapped: ProductImportRow[] = rawRows
+        .filter((row) => Object.values(row).some((value) => String(value ?? "").trim() !== ""))
+        .map((row) => {
+          const sku = readText(row, "sku", "SKU");
+          const variants = variantsByProductSku.get(sku.toUpperCase()) ?? [];
+          const hasVariants = readBoolean(readValue(row, ["hasVariants", "Has Variants"])) || variants.length > 0;
+          const barcodeType = readText(row, "barcodeType", "Barcode Type") || "CODE128";
+          if (!["CODE128", "EAN13", "EAN8"].includes(barcodeType)) {
+            throw new Error(`Invalid barcodeType for product ${sku || "(missing SKU)"}.`);
+          }
+          const status = readText(row, "status", "Status") || "ACTIVE";
+          if (!["ACTIVE", "INACTIVE"].includes(status)) {
+            throw new Error(`Invalid status for product ${sku || "(missing SKU)"}.`);
+          }
+          const firstVariant = variants[0];
+          return {
+            name: readText(row, "name", "Product Name"),
+            categoryName: readText(row, "categoryName", "Category"),
+            subcategoryName: readText(row, "subcategoryName", "Subcategory") || undefined,
+            brandName: readText(row, "brandName", "Brand"),
+            hsnCode: readText(row, "hsnCode", "HSN Code"),
+            sku,
+            barcode: readText(row, "barcode", "Barcode") || undefined,
+            barcodeType: barcodeType as ProductImportRow["barcodeType"],
+            purchasePrice: readNumber(row, firstVariant?.purchasePrice ?? 0, "purchasePrice", "Purchase Price", "Cost Price"),
+            sellingPrice: readNumber(row, firstVariant?.sellingPrice ?? 0, "sellingPrice", "Selling Price"),
+            mrp: readNumber(row, firstVariant?.mrp ?? 0, "mrp", "MRP"),
+            individualWeight: readNumber(row, 0, "individualWeight", "Individual Weight", "Weight / Quantity") || undefined,
+            weightUnit: readText(row, "weightUnit", "Weight Unit") || undefined,
+            gstRate: readNumber(row, 0, "gstRate", "GST Rate %"),
+            unit: readText(row, "unit", "Unit") || "Piece",
+            openingStock: readNumber(row, 0, "openingStock", "Opening Stock"),
+            minStock: readNumber(row, 10, "minStock", "Min Stock"),
+            imageUrl: readText(row, "imageUrl", "Image URL") || undefined,
+            status: status as EntityStatus,
+            expiryTracking: readBoolean(readValue(row, ["expiryTracking", "Expiry Tracking"])),
+            expiryDate: readText(row, "expiryDate", "Expiry Date") || undefined,
+            hasVariants,
+            variants,
+          };
+        });
+      const importedProductSkus = new Set(mapped.map((row) => row.sku.toUpperCase()));
+      for (const productSku of variantsByProductSku.keys()) {
+        if (!importedProductSkus.has(productSku)) {
+          throw new Error(`Variant rows reference unknown product SKU "${productSku}".`);
+        }
+      }
+      if (mapped.length === 0) {
+        toast.error("Spreadsheet has no product rows");
+        return;
+      }
+
       if (DATA_MODE === "api") {
         const res = await apiRegistry.products.import(mapped);
         window.dispatchEvent(new Event("pos:refresh-app-data"));
-        toast.success(`Imported ${res.importedCount} product(s).`);
+        toast.success(`Imported ${res.imported} product(s). Skipped: ${res.skipped}.`);
+        if (res.errors.length > 0) toast.warning(res.errors[0]);
         setImportOpen(false);
         return;
       }
@@ -206,8 +369,8 @@ export default function ProductsPage() {
         }
         setImportOpen(false);
       }
-    } catch {
-      toast.error("Could not parse Excel file. Check column format.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not parse Excel file. Check column format.");
     }
   };
 
@@ -668,7 +831,7 @@ export default function ProductsPage() {
             <div className="rounded-md border border-border bg-muted/30 p-4 text-sm space-y-2.5">
               <p className="font-semibold">Step 1: Download Sample Template</p>
               <p className="text-muted-foreground">
-                Columns: name, categoryName, brandName, hsnCode, sku, barcode, purchasePrice, sellingPrice, mrp, gstRate, unit, openingStock, minStock.
+                Products sheet includes all Add Product fields. For variants, set hasVariants to TRUE and add one row per sellable item in the Variants sheet using productSku to link it to the parent product.
               </p>
               <Button variant="outline" size="xs" onClick={handleDownloadImportTemplate}>
                 <FileSpreadsheet className="h-4 w-4" />

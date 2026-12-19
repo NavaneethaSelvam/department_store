@@ -6,6 +6,7 @@ import {
   AlertCircle,
   Barcode,
   CheckCircle2,
+  ChevronDown,
   Minus,
   PauseCircle,
   Plus,
@@ -13,7 +14,6 @@ import {
   ShoppingBag,
   Trash2,
   UserPlus,
-  X,
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -51,10 +51,66 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
+type ProductPickerItem = {
+  key: string;
+  name: string;
+  variantLabel?: string;
+  sku: string;
+  barcode: string;
+  sellingPrice: number;
+  currentStock: number;
+  minStock: number;
+  raw: PosCatalogItem | null;
+};
+
+function mapApiCatalogItem(item: PosCatalogItem): ProductPickerItem {
+  return {
+    key: item.sellableKey,
+    name: item.name,
+    variantLabel: item.variantLabel ?? (
+      item.individualWeight == null
+        ? undefined
+        : (item.weightUnit || item.unit).toLowerCase() === "bundle"
+          ? `${item.individualWeight} per bundle`
+          : `${item.individualWeight} ${item.weightUnit || item.unit}`
+    ),
+    sku: item.sku,
+    barcode: item.barcode,
+    sellingPrice: item.sellingPrice,
+    currentStock: item.availableStock ?? 0,
+    minStock: 5,
+    raw: item,
+  };
+}
+
+function findScanProductMatches(query: string, items: ProductPickerItem[]) {
+  const normalize = (value: string) =>
+    value.trim().toLocaleLowerCase().replace(/[\s\-_\/]+/g, " ");
+  const normalizedQuery = normalize(query);
+  const exactMatches = items.filter((item) => {
+    const name = normalize(`${item.name}${item.variantLabel ? ` ${item.variantLabel}` : ""}`);
+    return (
+      name === normalizedQuery ||
+      normalize(item.sku) === normalizedQuery ||
+      normalize(item.barcode) === normalizedQuery
+    );
+  });
+  if (exactMatches.length > 0) return exactMatches;
+
+  return items.filter((item) => {
+    const name = normalize(`${item.name}${item.variantLabel ? ` ${item.variantLabel}` : ""}`);
+    return name.includes(normalizedQuery);
+  });
+}
+
+function looksLikeProductName(query: string) {
+  return /\s/.test(query) || /^[a-zA-Z][a-zA-Z -]*$/.test(query);
+}
+
 export default function PosBillingPage() {
   const products = usePosStore((s) => s.products);
-  const categories = usePosStore((s) => s.categories);
   const mockCustomers = usePosStore((s) => s.customers);
+  const invoices = usePosStore((s) => s.invoices);
   const settings = usePosStore((s) => s.settings);
   const heldBills = usePosStore((s) => s.heldBills);
   const hasPermission = usePosStore((s) => s.hasPermission);
@@ -81,7 +137,8 @@ export default function PosBillingPage() {
   const logAudit = usePosStore((s) => s.logAudit);
 
   const barcodeInputRef = React.useRef<HTMLInputElement>(null);
-  const searchInputRef = React.useRef<HTMLInputElement>(null);
+  const scanSuggestionsRef = React.useRef<HTMLDivElement>(null);
+  const cartItemsScrollRef = React.useRef<HTMLDivElement>(null);
   const barcodeScanQueueRef = React.useRef<string[]>([]);
   const isProcessingBarcodeRef = React.useRef(false);
   const barcodeInputVersionRef = React.useRef(0);
@@ -92,18 +149,20 @@ export default function PosBillingPage() {
 
   const [barcodeInput, setBarcodeInput] = React.useState("");
   const [scanError, setScanError] = React.useState<string | null>(null);
-  const [productQuery, setProductQuery] = React.useState("");
-  const [catFilter, setCatFilter] = React.useState("ALL");
+  const [scanProductQuery, setScanProductQuery] = React.useState("");
+  const [scanProductSuggestions, setScanProductSuggestions] = React.useState<ProductPickerItem[]>([]);
+  const [selectedScanProductKeys, setSelectedScanProductKeys] = React.useState<string[]>([]);
 
   const [apiStatus, setApiStatus] = React.useState<PosIntegrationStatus | null>(null);
   const [apiStatusLoading, setApiStatusLoading] = React.useState(DATA_MODE === "api");
   const [apiStatusError, setApiStatusError] = React.useState<string | null>(null);
   const [apiCatalog, setApiCatalog] = React.useState<PosCatalogItem[]>([]);
+  const [apiTopSellingItems, setApiTopSellingItems] = React.useState<PosCatalogItem[]>([]);
+  const [apiTopSellingError, setApiTopSellingError] = React.useState<string | null>(null);
   const [apiCustomers, setApiCustomers] = React.useState<Customer[]>([]);
   const [apiHeldCount, setApiHeldCount] = React.useState<number>(0);
 
   const [paymentMethod, setPaymentMethod] = React.useState<PaymentMethod>("CASH");
-  const [paymentReference, setPaymentReference] = React.useState("");
   const [amountTendered, setAmountTendered] = React.useState<string>("");
   const [splitPayments, setSplitPayments] = React.useState<SplitPaymentDetail[]>([
     { method: "CASH", amount: 0 },
@@ -125,6 +184,7 @@ export default function PosBillingPage() {
   const [quickCustAttempted, setQuickCustAttempted] = React.useState(false);
   const [isCreatingQuickCustomer, setIsCreatingQuickCustomer] = React.useState(false);
   const [customerPhoneQuery, setCustomerPhoneQuery] = React.useState("");
+  const [customerDropdownOpen, setCustomerDropdownOpen] = React.useState(false);
   const [productDiscountDrafts, setProductDiscountDrafts] = React.useState<
     Record<string, string>
   >({});
@@ -138,9 +198,17 @@ export default function PosBillingPage() {
 
   const customers = DATA_MODE === "api" ? apiCustomers : mockCustomers;
   const heldCount = DATA_MODE === "api" ? apiHeldCount : heldBills.length;
+  const newestCartItemKey = posCart[posCart.length - 1]?.sellableKey;
   const cur = settings.currencySymbol;
   const productDiscountRule = settings.discountSettings.individualProduct;
   const billDiscountRule = settings.discountSettings.overallBill;
+  const availablePaymentMethods = [...settings.enabledPaymentMethods]
+    .filter((method) => method !== "CREDIT")
+    .sort((a, b) => Number(b === "CASH") - Number(a === "CASH"));
+
+  React.useEffect(() => {
+    cartItemsScrollRef.current?.scrollTo({ top: 0 });
+  }, [newestCartItemKey]);
 
   const loadApiPosContext = React.useCallback(async () => {
     if (DATA_MODE !== "api") return;
@@ -148,14 +216,18 @@ export default function PosBillingPage() {
     if (!currentUserId) {
       setApiStatus(null);
       setApiCatalog([]);
+      setApiTopSellingItems([]);
+      setApiTopSellingError(null);
       setApiStatusLoading(false);
       return;
     }
 
     setApiStatus(null);
     setApiStatusError(null);
+    setApiTopSellingError(null);
     setApiStatusLoading(true);
     setApiCatalog([]);
+    setApiTopSellingItems([]);
     try {
       const status = await apiRegistry.pos.status();
       if (requestId !== apiContextRequestIdRef.current) return;
@@ -175,10 +247,36 @@ export default function PosBillingPage() {
       }));
 
       if (status.productCatalogAvailable && hasPermission("pos.manual_add")) {
-        const items = await apiRegistry.pos.catalog({ limit: 60 });
+        const items = await apiRegistry.pos.catalog({ limit: 200 });
         setApiCatalog(items);
+        try {
+          const summary = await apiRegistry.dashboard.summary();
+          if (requestId !== apiContextRequestIdRef.current) return;
+          const bestSellers = await Promise.all(
+            summary.topSellingProducts.slice(0, 10).map(async (seller) => {
+              const fromCatalog = items.find((item) => item.sellableKey === seller.sellableKey);
+              if (fromCatalog) return fromCatalog;
+              const matchingItems = await apiRegistry.pos.catalog({
+                search: seller.sku,
+                limit: 10,
+              });
+              return matchingItems.find((item) => item.sellableKey === seller.sellableKey) ?? null;
+            })
+          );
+          if (requestId !== apiContextRequestIdRef.current) return;
+          setApiTopSellingItems(bestSellers.filter((item): item is PosCatalogItem => item !== null));
+          setApiTopSellingError(null);
+        } catch (error) {
+          if (requestId !== apiContextRequestIdRef.current) return;
+          setApiTopSellingItems([]);
+          setApiTopSellingError(
+            error instanceof Error ? error.message : "Could not load best-selling products"
+          );
+        }
       } else {
         setApiCatalog([]);
+        setApiTopSellingItems([]);
+        setApiTopSellingError(null);
       }
     } catch (error) {
       if (requestId !== apiContextRequestIdRef.current) return;
@@ -196,94 +294,134 @@ export default function PosBillingPage() {
     void loadApiPosContext();
   }, [loadApiPosContext]);
 
-  // Refresh catalog search from Member 1 catalog adapter when available in API mode
   React.useEffect(() => {
-    if (DATA_MODE !== "api" || !apiStatus?.productCatalogAvailable || !hasPermission("pos.manual_add")) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      void apiRegistry.pos
-        .catalog({
-          search: productQuery.trim() || undefined,
-          categoryId: catFilter === "ALL" ? undefined : catFilter,
-          limit: 60,
-        })
-        .then(setApiCatalog)
-        .catch(() => undefined);
-    }, 200);
-    return () => clearTimeout(timer);
-  }, [apiStatus?.productCatalogAvailable, catFilter, hasPermission, productQuery]);
+    if (scanProductSuggestions.length === 0) return;
+    const closeSuggestionsOutside = (event: PointerEvent) => {
+      if (scanSuggestionsRef.current?.contains(event.target as Node)) return;
+      setScanProductSuggestions([]);
+      setSelectedScanProductKeys([]);
+    };
+    document.addEventListener("pointerdown", closeSuggestionsOutside);
+    return () => document.removeEventListener("pointerdown", closeSuggestionsOutside);
+  }, [scanProductSuggestions.length]);
 
   const sellables = React.useMemo(
     () => (DATA_MODE === "api" ? [] : getSellableItems(products).filter((s) => s.status === "ACTIVE")),
     [products]
   );
 
-  const filteredProducts = React.useMemo(() => {
-    if (DATA_MODE === "api") {
-      const q = productQuery.trim().toLowerCase();
-      return apiCatalog
-        .filter((item) => {
-          if (!item.isActive) return false;
-          if (catFilter !== "ALL" && item.categoryId !== catFilter) return false;
-          if (!q) return true;
-          return (
-            item.name.toLowerCase().includes(q) ||
-            item.sku.toLowerCase().includes(q) ||
-            item.barcode.toLowerCase().includes(q)
-          );
-        })
-        .map((item) => ({
-          key: item.sellableKey,
-          name: item.name,
-          variantLabel: item.variantLabel ?? (
-            item.individualWeight == null
-              ? undefined
-              : (item.weightUnit || item.unit).toLowerCase() === "bundle"
-                ? `${item.individualWeight} per bundle`
-                : `${item.individualWeight} ${item.weightUnit || item.unit}`
-          ),
-          sku: item.sku,
-          barcode: item.barcode,
-          sellingPrice: item.sellingPrice,
-          currentStock: item.availableStock ?? 0,
-          minStock: 5,
-          raw: item,
-        }));
+  const mockTopSellingKeys = React.useMemo(() => {
+    if (DATA_MODE === "api") return [];
+    const salesByKey = new Map<string, { revenue: number; quantity: number }>();
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - 6);
+    cutoff.setHours(0, 0, 0, 0);
+    for (const invoice of invoices) {
+      if (invoice.status === "CANCELLED" || new Date(invoice.createdAt) < cutoff) continue;
+      for (const item of invoice.items) {
+        const netQuantity = item.quantity - item.returnedQty;
+        if (netQuantity <= 0) continue;
+        const totals = salesByKey.get(item.sellableKey) ?? { revenue: 0, quantity: 0 };
+        totals.revenue += item.lineTotal;
+        totals.quantity += netQuantity;
+        salesByKey.set(item.sellableKey, totals);
+      }
     }
+    return [...salesByKey.entries()]
+      .sort((a, b) => b[1].revenue - a[1].revenue || b[1].quantity - a[1].quantity)
+      .slice(0, 10)
+      .map(([key]) => key);
+  }, [invoices]);
 
-    const q = productQuery.trim().toLowerCase();
-    return sellables
-      .filter((s) => {
-        if (catFilter !== "ALL" && s.categoryId !== catFilter) return false;
-        if (!q) return true;
-        return (
-          s.name.toLowerCase().includes(q) ||
-          s.sku.toLowerCase().includes(q) ||
-          s.barcode.toLowerCase().includes(q)
-        );
-      })
-      .map((s) => ({
-        key: s.key,
-        name: s.name,
-        variantLabel: s.variantLabel,
-        sku: s.sku,
-        barcode: s.barcode,
-        sellingPrice: s.sellingPrice,
-        currentStock: s.currentStock,
-        minStock: s.minStock,
-        raw: null as PosCatalogItem | null,
+  const topSellingProducts = React.useMemo(() => {
+    if (DATA_MODE === "api") return apiTopSellingItems.map(mapApiCatalogItem);
+    return mockTopSellingKeys
+      .map((key) => sellables.find((item) => item.key === key))
+      .filter((item): item is (typeof sellables)[number] => item !== undefined)
+      .map((item) => ({
+        key: item.key,
+        name: item.name,
+        variantLabel: item.variantLabel,
+        sku: item.sku,
+        barcode: item.barcode,
+        sellingPrice: item.sellingPrice,
+        currentStock: item.currentStock,
+        minStock: item.minStock,
+        raw: null,
       }));
-  }, [apiCatalog, catFilter, productQuery, sellables]);
+  }, [apiTopSellingItems, mockTopSellingKeys, sellables]);
+
+  const renderProductButton = (item: ProductPickerItem, compact = false) => {
+    const out = DATA_MODE === "api"
+      ? Boolean(apiStatus?.inventoryAvailable && item.currentStock <= 0)
+      : item.currentStock <= 0;
+    const productLabel = `${item.name}${item.variantLabel ? ` - ${item.variantLabel}` : ""}`;
+    return (
+      <button
+        key={item.key}
+        type="button"
+        disabled={out || !hasPermission("pos.manual_add")}
+        onClick={() => {
+          if (DATA_MODE === "api" && item.raw) {
+            addApiCatalogItemToCart(item.raw, 1);
+          } else {
+            const res = addToCartByKey(item.key, 1);
+            if (!res.ok) toast.error(res.error);
+          }
+        }}
+        aria-label={`Add ${item.name} to cart`}
+        title={productLabel}
+        className={`flex min-w-0 flex-col justify-between rounded-md border border-border bg-background text-left transition-colors hover:border-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50 ${
+          compact ? "h-12 p-1.5" : "min-h-[90px] p-2.5"
+        }`}
+      >
+        <div className="min-w-0 w-full">
+          <p
+            className={`font-semibold leading-tight ${
+              compact ? "line-clamp-2 text-[10px]" : "truncate text-sm"
+            }`}
+          >
+            {compact ? productLabel : item.name}
+          </p>
+          {!compact && item.variantLabel && (
+            <p className="truncate text-[10px] font-medium text-primary">{item.variantLabel}</p>
+          )}
+          {!compact && (
+            <p className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
+              {item.barcode}
+            </p>
+          )}
+        </div>
+        {!compact && (
+          <div className="flex w-full items-center justify-between gap-1">
+            <span className="text-sm font-bold tabular-nums">
+              {formatCurrency(item.sellingPrice, cur)}
+            </span>
+            <Badge
+              variant={out ? "danger" : item.currentStock <= item.minStock ? "warning" : "secondary"}
+              className="h-5 px-1.5 text-[10px]"
+            >
+              {out ? "Out" : item.currentStock}
+            </Badge>
+          </div>
+        )}
+      </button>
+    );
+  };
 
   const customerSuggestions = React.useMemo(() => {
-    const query = normalizeCustomerPhone(customerPhoneQuery);
-    if (!query) return [];
-    return customers.filter(
-      (customer) =>
-        customer.status === "ACTIVE" &&
-        normalizeCustomerPhone(customer.mobile).includes(query)
-    );
+    const query = customerPhoneQuery.trim().toLocaleLowerCase();
+    const normalizedPhoneQuery = normalizeCustomerPhone(customerPhoneQuery);
+    return customers.filter((customer) => {
+      if (customer.status !== "ACTIVE") return false;
+      if (!query) return true;
+      return (
+        customer.name.toLocaleLowerCase().includes(query) ||
+        Boolean(customer.email && customer.email.toLocaleLowerCase().includes(query)) ||
+        (normalizedPhoneQuery.length > 0 &&
+          normalizeCustomerPhone(customer.mobile).includes(normalizedPhoneQuery))
+      );
+    });
   }, [customerPhoneQuery, customers]);
 
   const totals = React.useMemo(
@@ -400,7 +538,7 @@ export default function PosBillingPage() {
         barcodeInputRef.current?.focus();
       } else if (e.key === "F4") {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        barcodeInputRef.current?.focus();
       } else if (e.key === "F8" && posCart.length > 0) {
         e.preventDefault();
         setHoldModalOpen(true);
@@ -470,6 +608,60 @@ export default function PosBillingPage() {
       while (barcodeScanQueueRef.current.length > 0) {
         const code = barcodeScanQueueRef.current.shift();
         if (!code) continue;
+
+        const localCandidates: ProductPickerItem[] = DATA_MODE === "api"
+          ? apiCatalog.map(mapApiCatalogItem)
+          : sellables.map((item) => ({
+              key: item.key,
+              name: item.name,
+              variantLabel: item.variantLabel,
+              sku: item.sku,
+              barcode: item.barcode,
+              sellingPrice: item.sellingPrice,
+              currentStock: item.currentStock,
+              minStock: item.minStock,
+              raw: null,
+            }));
+        let matches = findScanProductMatches(code, localCandidates);
+
+        if (DATA_MODE === "api" && matches.length === 0 && looksLikeProductName(code)) {
+          try {
+            const searchResults = await apiRegistry.pos.catalog({ search: code, limit: 200 });
+            matches = findScanProductMatches(code, searchResults.map(mapApiCatalogItem));
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Product search failed";
+            setScanError(message);
+            toast.error(message);
+            continue;
+          }
+        }
+
+        if (matches.length > 1) {
+          setScanProductQuery(code);
+          setScanProductSuggestions(matches);
+          setSelectedScanProductKeys([]);
+          setScanError(null);
+          continue;
+        }
+
+        if (matches.length === 1) {
+          const match = matches[0];
+          if (match.raw) {
+            if (!addApiCatalogItemToCart(match.raw, 1)) continue;
+          } else {
+            const result = addToCartByKey(match.key, 1);
+            if (!result.ok) {
+              const message = result.error || "Could not add product to the billing cart";
+              setScanError(message);
+              toast.error(message);
+              continue;
+            }
+          }
+          setScanError(null);
+          toast.success(`Added ${match.name}`, { duration: 1400 });
+          continue;
+        }
+
         if (DATA_MODE === "api") {
           try {
             const resolved = await apiRegistry.pos.resolveBarcode(code);
@@ -482,7 +674,7 @@ export default function PosBillingPage() {
                 ? error.message
                 : "Barcode resolution failed";
             const message = /no product found|not found/i.test(errorMessage)
-              ? `Product not found for barcode "${code}".`
+              ? `No product found for barcode or name "${code}".`
               : errorMessage;
             setScanError(message);
             toast.error(message);
@@ -494,7 +686,7 @@ export default function PosBillingPage() {
           } else {
             const errorMessage = result.error || "Barcode could not be resolved";
             const message = /no active product found|not found/i.test(errorMessage)
-              ? `Product not found for barcode "${code}".`
+              ? `No product found for barcode or name "${code}".`
               : errorMessage;
             setScanError(message);
             toast.error(message);
@@ -507,6 +699,36 @@ export default function PosBillingPage() {
     }
   };
 
+  const handleAddSelectedScanProducts = () => {
+    const selectedItems = scanProductSuggestions.filter((item) =>
+      selectedScanProductKeys.includes(item.key)
+    );
+    if (selectedItems.length === 0) {
+      toast.error("Select at least one product");
+      return;
+    }
+
+    const failedItems: string[] = [];
+    for (const item of selectedItems) {
+      if (item.raw) {
+        if (!addApiCatalogItemToCart(item.raw, 1)) failedItems.push(item.name);
+      } else {
+        const result = addToCartByKey(item.key, 1);
+        if (!result.ok) failedItems.push(item.name);
+      }
+    }
+
+    setScanProductSuggestions([]);
+    setSelectedScanProductKeys([]);
+    setScanError(null);
+    if (failedItems.length > 0) {
+      toast.error(`Could not add: ${failedItems.join(", ")}`);
+    } else {
+      toast.success(`Added ${selectedItems.length} product(s)`);
+    }
+    barcodeInputRef.current?.focus();
+  };
+
   const queueBarcodeScan = (rawBarcode: string) => {
     const code = rawBarcode.trim();
     if (!code) return;
@@ -517,11 +739,19 @@ export default function PosBillingPage() {
     barcodeScanQueueRef.current.push(code);
     setBarcodeInput("");
     setScanError(null);
+    setScanProductQuery("");
+    setScanProductSuggestions([]);
+    setSelectedScanProductKeys([]);
     if (barcodeInputRef.current) barcodeInputRef.current.value = "";
     void processBarcodeScanQueue();
   };
 
   const handleBarcodeKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape" && scanProductSuggestions.length > 0) {
+      setScanProductSuggestions([]);
+      setSelectedScanProductKeys([]);
+      return;
+    }
     if (e.key === "Enter") {
       if (scannerIdleTimerRef.current) clearTimeout(scannerIdleTimerRef.current);
       scannerIdleTimerRef.current = null;
@@ -549,7 +779,7 @@ export default function PosBillingPage() {
     const code = barcodeInputRef.current?.value ?? barcodeInput;
     if (!code.trim()) {
       if (barcodeInputVersionRef.current !== lastQueuedBarcodeVersionRef.current) {
-        setScanError("Scan or enter a barcode");
+        setScanError("Scan a barcode or enter a product name");
       }
       return;
     }
@@ -724,14 +954,12 @@ export default function PosBillingPage() {
           billDiscountValue: billDiscountRule.enabled ? posBillDiscountValue : 0,
           isInterState: posIsInterState,
           paymentMethod,
-          paymentReference: paymentReference.trim() || undefined,
           splitPayments:
             paymentMethod === "SPLIT" ? splitPayments.filter((s) => s.amount > 0) : undefined,
           amountTendered: paymentMethod === "CASH" ? Number(amountTendered || 0) : undefined,
           idempotencyKey,
         });
         clearCart();
-        setPaymentReference("");
         setCompletedInvoice(created);
         toast.success(`Invoice ${created.invoiceNumber} generated!`);
         void loadApiPosContext();
@@ -745,7 +973,6 @@ export default function PosBillingPage() {
 
     const res = completeSale({
       paymentMethod,
-      paymentReference: paymentReference.trim() || undefined,
       splitPayments: paymentMethod === "SPLIT" ? splitPayments.filter((s) => s.amount > 0) : undefined,
       amountTendered: paymentMethod === "CASH" ? Number(amountTendered || 0) : undefined,
       idempotencyKey,
@@ -758,7 +985,6 @@ export default function PosBillingPage() {
     }
 
     toast.success(`Invoice ${res.data.invoiceNumber} generated!`);
-    setPaymentReference("");
     setCompletedInvoice(res.data);
   };
 
@@ -895,7 +1121,7 @@ export default function PosBillingPage() {
 
   return (
     <PermissionGuard permission="pos.access">
-      <div className="space-y-4">
+      <div className="flex flex-col gap-4 xl:h-[calc(100vh-6.5rem)] xl:min-h-0 xl:overflow-hidden">
         {DATA_MODE === "api" && apiStatus && !apiStatus.productCatalogAvailable && (
           <div className="flex flex-col gap-1 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 no-print">
             <p className="font-semibold">
@@ -910,7 +1136,7 @@ export default function PosBillingPage() {
         {/* Top Scanner & Quick Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card p-3.5 shadow-sm no-print">
           <form onSubmit={(e) => void handleBarcodeSubmit(e)} className="flex flex-1 items-center gap-2.5 min-w-[260px]">
-            <div className="relative flex-1">
+            <div ref={scanSuggestionsRef} className="relative flex-1">
               <Barcode className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-primary" />
               <Input
                 ref={barcodeInputRef}
@@ -919,12 +1145,67 @@ export default function PosBillingPage() {
                 onChange={(e) => {
                   barcodeInputVersionRef.current += 1;
                   setBarcodeInput(e.target.value);
+                  setScanProductQuery("");
+                  setScanProductSuggestions([]);
+                  setSelectedScanProductKeys([]);
                   if (scanError) setScanError(null);
                 }}
-                placeholder="Scan product barcode (F2) e.g. DZ10045001 + Enter..."
+                placeholder="Scan barcode or enter product name, SKU, or barcode (F2)..."
                 className="pl-9 font-mono font-medium"
+                aria-autocomplete="list"
+                aria-expanded={scanProductSuggestions.length > 0}
+                aria-controls="scan-product-suggestions"
                 autoFocus
               />
+              {scanProductSuggestions.length > 0 && (
+                <div
+                  id="scan-product-suggestions"
+                  role="group"
+                  aria-label={`Matching products for ${scanProductQuery}`}
+                  className="absolute left-0 right-0 top-full z-[70] mt-1 max-h-64 overflow-y-auto rounded-md border border-border bg-card py-1 shadow-xl"
+                >
+                  <p className="px-3 py-2 text-xs font-medium text-muted-foreground">
+                    Select the correct product variant:
+                  </p>
+                  {scanProductSuggestions.map((item) => {
+                    const checked = selectedScanProductKeys.includes(item.key);
+                    return (
+                      <label
+                        key={item.key}
+                        className="flex cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-accent"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setSelectedScanProductKeys((current) =>
+                              checked
+                                ? current.filter((key) => key !== item.key)
+                                : [...current, item.key]
+                            )
+                          }
+                          className="h-4 w-4 accent-primary"
+                          aria-label={`Select ${item.name}${item.variantLabel ? ` - ${item.variantLabel}` : ""}`}
+                        />
+                        <span className="min-w-0 truncate font-medium text-foreground">
+                          {item.name}
+                          {item.variantLabel ? ` - ${item.variantLabel}` : ""}
+                        </span>
+                      </label>
+                    );
+                  })}
+                  <div className="sticky bottom-0 flex justify-end border-t border-border bg-card p-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleAddSelectedScanProducts}
+                      disabled={selectedScanProductKeys.length === 0}
+                    >
+                      Add Selected ({selectedScanProductKeys.length})
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
             <Button type="submit">Scan / Add</Button>
           </form>
@@ -952,24 +1233,24 @@ export default function PosBillingPage() {
             </span>
             <button
               type="button"
-              onClick={() => searchInputRef.current?.focus()}
+              onClick={() => barcodeInputRef.current?.focus()}
               className="font-semibold underline"
             >
-              Search Manually (F4)
+              Focus Scan Field (F2 / F4)
             </button>
           </div>
         )}
 
         {/* Main Desktop Split POS Layout */}
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 no-print">
+        <div className="grid grid-cols-1 gap-5 no-print xl:min-h-0 xl:flex-1 xl:grid-cols-12 xl:gap-3">
           {/* Left: Product Quick Picker + Billing Cart */}
-          <div className="space-y-5 xl:col-span-8">
+          <div className="flex flex-col gap-3 xl:col-span-9 xl:min-h-0">
             {/* Cart Table */}
-            <Card className="overflow-hidden">
+            <Card className="flex flex-col overflow-hidden xl:h-96 xl:shrink-0">
               <div className="flex items-center justify-between border-b border-border bg-muted/30 px-5 py-3">
                 <div className="flex items-center gap-2.5">
                   <ShoppingBag className="h-5 w-5 text-primary" />
-                  <h2 className="text-lg font-semibold">
+                  <h2 className="text-sm font-semibold">
                     Billing Cart ({posCart.reduce((s, c) => s + c.quantity, 0)} items)
                   </h2>
                 </div>
@@ -991,66 +1272,56 @@ export default function PosBillingPage() {
                   Scan a product barcode above or select items from the catalog below to begin billing.
                 </div>
               ) : (
-                <Table className="min-w-[740px] table-fixed">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-[176px]">Product</TableHead>
-                      <TableHead className="w-[148px] text-center">Qty</TableHead>
-                      <TableHead className="w-[82px] text-right">Price</TableHead>
-                      <TableHead className="w-[128px]">
-                        Item Disc {productDiscountRule.type === "PERCENT" ? "(%)" : "(₹)"}
-                      </TableHead>
-                      <TableHead className="w-[56px] text-right">GST</TableHead>
-                      <TableHead className="w-[108px] text-right">Subtotal</TableHead>
-                      <TableHead className="w-[42px]" />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {posCart.map((item) => {
-                      const lineObj = totals.lines.find((l) => l.sellableKey === item.sellableKey);
-                      const productDiscountError =
-                        productDiscountErrors[item.sellableKey] ||
-                        validateProductDiscount(
-                          productDiscountRule.type,
-                          item.discountValue,
-                          item.unitPrice * item.quantity,
-                          productDiscountRule
-                        );
-                      return (
-                        <TableRow key={item.sellableKey}>
-                          <TableCell className="w-[176px] align-top pt-3">
-                            <div className="flex items-center gap-3">
-                              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40 text-xs font-bold">
-                                {item.imageUrl ? (
-                                  /* eslint-disable-next-line @next/next/no-img-element */
-                                  <img
-                                    src={item.imageUrl}
-                                    alt={item.name}
-                                    className="h-10 w-10 rounded-md object-cover"
-                                  />
-                                ) : (
-                                  item.name.slice(0, 2).toUpperCase()
-                                )}
-                              </div>
-                              <div>
-                                <p className="text-[15px] font-semibold leading-snug">
+                <div
+                  ref={cartItemsScrollRef}
+                  className="min-h-0 overflow-auto xl:flex-1"
+                >
+                  <Table className="min-w-[680px] table-fixed [&_th]:h-8 [&_th]:px-2 [&_th]:text-[10px] [&_td]:px-2 [&_td]:py-1.5 [&_td]:text-xs">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="w-[190px]">Product</TableHead>
+                        <TableHead className="w-[112px] text-center">Qty</TableHead>
+                        <TableHead className="w-[78px] text-right">Price</TableHead>
+                        <TableHead className="w-[100px]">
+                          Item Disc {productDiscountRule.type === "PERCENT" ? "(%)" : "(₹)"}
+                        </TableHead>
+                        <TableHead className="w-[48px] text-right">GST</TableHead>
+                        <TableHead className="w-[100px] text-right">Subtotal</TableHead>
+                        <TableHead className="w-[36px]" />
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {posCart.slice().reverse().map((item) => {
+                        const lineObj = totals.lines.find((l) => l.sellableKey === item.sellableKey);
+                        const productDiscountError =
+                          productDiscountErrors[item.sellableKey] ||
+                          validateProductDiscount(
+                            productDiscountRule.type,
+                            item.discountValue,
+                            item.unitPrice * item.quantity,
+                            productDiscountRule
+                          );
+                        return (
+                          <TableRow key={item.sellableKey}>
+                          <TableCell className="w-[190px] align-middle">
+                            <div>
+                                <p
+                                  className="truncate text-xs font-semibold leading-snug"
+                                  title={`${item.name}${item.variantLabel ? ` - ${item.variantLabel}` : ""}`}
+                                >
                                   {item.name} {item.variantLabel ? `- ${item.variantLabel}` : ""}
                                 </p>
-                                <p className="font-mono text-xs text-muted-foreground">
-                                  {item.sku} · Stock: {item.maxStock}
-                                </p>
-                              </div>
                             </div>
                           </TableCell>
 
-                          <TableCell className="w-[148px] align-top pt-3">
+                          <TableCell className="w-[112px] align-middle">
                             <div className="flex flex-col items-center gap-1">
                               <div className="flex items-center justify-center gap-0.5">
                                 <Button
                                   type="button"
                                   size="icon"
                                   variant="outline"
-                                  className="h-9 w-8"
+                                  className="h-7 w-7"
                                   onClick={() => handleUpdateQty(item, item.quantity - 1)}
                                 >
                                   <Minus className="h-4 w-4" />
@@ -1061,13 +1332,13 @@ export default function PosBillingPage() {
                                   max={item.maxStock}
                                   value={item.quantity}
                                   onChange={(e) => handleUpdateQty(item, Number(e.target.value))}
-                                  className="h-9 w-12 px-1 text-center text-[13px] tabular-nums"
+                                  className="h-7 w-9 px-1 text-center text-xs tabular-nums"
                                 />
                                 <Button
                                   type="button"
                                   size="icon"
                                   variant="outline"
-                                  className="h-9 w-8"
+                                  className="h-7 w-7"
                                   onClick={() => handleUpdateQty(item, item.quantity + 1)}
                                 >
                                   <Plus className="h-4 w-4" />
@@ -1076,11 +1347,11 @@ export default function PosBillingPage() {
                             </div>
                           </TableCell>
 
-                          <TableCell className="w-[82px] whitespace-nowrap text-right tabular-nums align-top pt-3">
+                          <TableCell className="w-[78px] whitespace-nowrap text-right tabular-nums align-middle">
                             {formatCurrency(item.unitPrice, cur)}
                           </TableCell>
 
-                          <TableCell className="w-[128px] align-top pt-3">
+                          <TableCell className="w-[100px] align-middle">
                             <div>
                               <div className="flex items-center gap-1">
                                 <Input
@@ -1096,7 +1367,7 @@ export default function PosBillingPage() {
                                   onChange={(e) =>
                                     handleProductDiscountValueChange(item, e.target.value)
                                   }
-                                  className={`h-9 w-16 px-1 text-sm tabular-nums ${
+                                  className={`h-7 w-14 px-1 text-xs tabular-nums ${
                                     productDiscountError ? "border-destructive" : ""
                                   }`}
                                 />
@@ -1104,24 +1375,26 @@ export default function PosBillingPage() {
                                   {productDiscountRule.type === "PERCENT" ? "%" : cur}
                                 </span>
                               </div>
-                              <p
-                                role="alert"
-                                className="line-clamp-2 h-8 max-w-[120px] overflow-hidden text-[10px] leading-4 text-destructive"
-                              >
-                                {productDiscountError || " "}
-                              </p>
+                              {productDiscountError && (
+                                <p
+                                  role="alert"
+                                  className="line-clamp-2 max-w-[120px] overflow-hidden text-[10px] leading-4 text-destructive"
+                                >
+                                  {productDiscountError}
+                                </p>
+                              )}
                             </div>
                           </TableCell>
 
-                          <TableCell className="w-[56px] whitespace-nowrap text-right text-[13px] tabular-nums text-muted-foreground align-top pt-3">
+                          <TableCell className="w-[48px] whitespace-nowrap text-right tabular-nums text-muted-foreground align-middle">
                             {item.gstRate}%
                           </TableCell>
 
-                          <TableCell className="w-[108px] whitespace-nowrap text-right font-bold tabular-nums align-top pt-3">
+                          <TableCell className="w-[100px] whitespace-nowrap text-right font-semibold tabular-nums align-middle">
                             {formatCurrency(lineObj?.lineTotal ?? item.unitPrice * item.quantity, cur)}
                           </TableCell>
 
-                          <TableCell className="w-[42px] !px-2 align-top pt-3">
+                          <TableCell className="w-[36px] !px-1 align-middle">
                             <button
                               type="button"
                               onClick={() => removeFromCart(item.sellableKey)}
@@ -1131,46 +1404,50 @@ export default function PosBillingPage() {
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
               )}
+              <div className="shrink-0 border-t border-border bg-muted/20 px-3 py-2">
+                <div className="mb-1 flex items-center justify-between text-[10px]">
+                  <span className="text-muted-foreground">Total Items</span>
+                  <span className="font-semibold tabular-nums">
+                    {posCart.reduce((sum, item) => sum + item.quantity, 0)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-x-3 gap-y-1 sm:grid-cols-6">
+                  {[
+                    { label: "Taxable", value: formatCurrency(totals.taxableTotal, cur) },
+                    { label: "Gross", value: formatCurrency(totals.grossSubtotal, cur) },
+                    { label: "Discount", value: `-${formatCurrency(totals.totalDiscount, cur)}` },
+                    posIsInterState
+                      ? { label: "IGST", value: formatCurrency(totals.igstTotal, cur) }
+                      : {
+                          label: "CGST + SGST",
+                          value: `${formatCurrency(totals.cgstTotal, cur)} + ${formatCurrency(totals.sgstTotal, cur)}`,
+                        },
+                    { label: "Round Off", value: formatCurrency(totals.roundOff, cur) },
+                    { label: "NET", value: formatCurrency(totals.grandTotal, cur) },
+                  ].map((entry) => (
+                    <div
+                      key={entry.label}
+                      className={`flex min-w-0 flex-col ${entry.label === "NET" ? "text-primary" : ""}`}
+                    >
+                      <span className="truncate text-[9px] text-muted-foreground">{entry.label}</span>
+                      <span className={`truncate tabular-nums ${entry.label === "NET" ? "text-xs font-bold" : "text-[10px] font-semibold"}`}>
+                        {entry.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             </Card>
 
-            {/* Manual Product Search & Quick Grid */}
-            <Card className="space-y-4 p-5">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="relative flex-1">
-                  <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    ref={searchInputRef}
-                    value={productQuery}
-                    onChange={(e) => setProductQuery(e.target.value)}
-                    placeholder="Manual product search by name, SKU, or barcode (F4)..."
-                    className="pl-9"
-                    disabled={!hasPermission("pos.manual_add")}
-                  />
-                </div>
-                {DATA_MODE !== "api" && (
-                  <Select
-                    value={catFilter}
-                    onChange={(e) => setCatFilter(e.target.value)}
-                    className="sm:w-52"
-                  >
-                    <option value="ALL">All Categories</option>
-                    {categories
-                      .filter((c) => c.status === "ACTIVE")
-                      .map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                  </Select>
-                )}
-              </div>
-
+            {/* Top 10 Best Sellers */}
+            <Card className="flex min-h-0 flex-col gap-2 p-2 xl:flex-none">
               {DATA_MODE === "api" && !apiStatus ? (
                 <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
                   {apiStatusLoading
@@ -1183,135 +1460,140 @@ export default function PosBillingPage() {
                 <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
                   No catalog products loaded because the Product Catalog service is currently unavailable.
                 </div>
-              ) : filteredProducts.length === 0 ? (
-                <div className="rounded-md border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-                  No matching active products found.
-                </div>
               ) : (
-                <div className="grid max-h-72 grid-cols-2 gap-3 overflow-y-auto sm:grid-cols-3 md:grid-cols-4">
-                  {filteredProducts.map((item) => {
-                    const out = DATA_MODE === "api"
-                      ? Boolean(apiStatus?.inventoryAvailable && item.currentStock <= 0)
-                      : item.currentStock <= 0;
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        disabled={out || !hasPermission("pos.manual_add")}
-                        onClick={() => {
-                          if (DATA_MODE === "api" && item.raw) {
-                            addApiCatalogItemToCart(item.raw, 1);
-                          } else {
-                            const res = addToCartByKey(item.key, 1);
-                            if (!res.ok) toast.error(res.error);
-                          }
-                        }}
-                        className="flex flex-col justify-between rounded-lg border border-border bg-background p-3 text-left transition-colors hover:border-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <div>
-                          <p className="line-clamp-2 text-[15px] font-semibold leading-snug">
-                            {item.name}
-                            {item.variantLabel && (
-                              <span className="ml-1 text-xs font-medium text-primary">
-                                - {item.variantLabel}
-                              </span>
-                            )}
-                          </p>
-                          <p className="mt-1 font-mono text-xs text-muted-foreground">
-                            {item.barcode}
-                          </p>
+                <div className="flex flex-col gap-2">
+                  <section className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <h3 className="text-sm font-semibold">Top 10 Best Sellers</h3>
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          Ranked by net sales in the last 7 days
+                        </p>
+                      </div>
+                      {apiTopSellingError && (
+                        <p role="status" title={apiTopSellingError} className="max-w-40 truncate text-xs text-destructive">
+                          {apiTopSellingError}
+                        </p>
+                      )}
+                    </div>
+                    {topSellingProducts.length === 0 ? (
+                      <div className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                        No best-selling product data yet.
+                      </div>
+                    ) : (
+                      <div className="overflow-y-auto">
+                        <div className="grid grid-cols-5 gap-1.5 sm:grid-cols-10">
+                          {topSellingProducts.slice(0, 10).map((item) =>
+                            renderProductButton(item, true)
+                          )}
                         </div>
-                        <div className="mt-2.5 flex items-center justify-between gap-2">
-                          <span className="text-[15px] font-bold tabular-nums">
-                            {formatCurrency(item.sellingPrice, cur)}
-                          </span>
-                          <Badge variant={out ? "danger" : item.currentStock <= item.minStock ? "warning" : "secondary"} className="text-xs">
-                            {out ? "Out" : `${item.currentStock}`}
-                          </Badge>
-                        </div>
-                      </button>
-                    );
-                  })}
+                      </div>
+                    )}
+                  </section>
                 </div>
               )}
             </Card>
           </div>
 
           {/* Right: Customer, Discounts, GST Summary, Payment & Complete Sale */}
-          <div className="space-y-4 xl:col-span-4">
-            <Card className="space-y-4 p-5">
+          <div className="space-y-2 xl:col-span-3 xl:min-h-0 xl:overflow-y-auto">
+            <div className="shrink-0 rounded-lg border border-primary/30 bg-card px-3 py-2 shadow-sm">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-muted-foreground">Grand Total</span>
+                <span className="text-xl font-bold tabular-nums text-foreground">
+                  {formatCurrency(totals.grandTotal, cur)}
+                </span>
+              </div>
+            </div>
+            <Card className="space-y-2 p-3">
               {/* Customer Selection */}
-              <div className="space-y-2">
-                <Label htmlFor="customer-phone-search">Customer</Label>
+              <div className="space-y-1">
+                <Label className="text-xs">Customer</Label>
                 <div className="relative z-20 flex items-center gap-2">
                   <div className="relative min-w-0 flex-1">
-                    <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      id="customer-phone-search"
-                      value={customerPhoneQuery}
-                      onChange={(e) => setCustomerPhoneQuery(e.target.value)}
-                      placeholder="Search by customer phone number..."
-                      inputMode="tel"
-                      autoComplete="off"
-                      className="h-10 pl-9 pr-9 text-sm"
-                      aria-label="Search by customer phone number"
-                      aria-autocomplete="list"
-                      aria-expanded={customerPhoneQuery.trim().length > 0}
-                    />
-                    {customerPhoneQuery && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="absolute right-0.5 top-0.5 h-9 w-9"
-                        aria-label="Clear customer search"
-                        onClick={() => setCustomerPhoneQuery("")}
-                      >
-                        <X className="h-4 w-4" />
-                      </Button>
-                    )}
-                    {customerPhoneQuery.trim() && (
-                      <div
-                        role="listbox"
-                        className="absolute left-0 right-0 top-full z-[60] mt-1 max-h-64 overflow-y-auto rounded-md border border-border bg-card py-1 shadow-xl"
-                      >
-                        {customerSuggestions.length > 0 ? (
-                          customerSuggestions.map((customer) => (
-                            <button
-                              key={customer.id}
-                              type="button"
-                              role="option"
-                              aria-selected={false}
-                              onClick={() => {
-                                setPosCustomer(customer.id);
-                                setCustomerPhoneQuery("");
-                              }}
-                              className="flex w-full flex-col gap-1 px-3 py-2 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                            >
-                              <span className="flex w-full flex-wrap items-center justify-between gap-2">
-                                <span className="font-medium text-foreground">{customer.name}</span>
-                                <Badge variant={getCustomerType(customer) === "B2B" ? "default" : "secondary"}>
-                                  {getCustomerType(customer)}
-                                </Badge>
-                              </span>
-                              <span className="text-sm text-muted-foreground">
-                                {customer.mobile}
-                                {customer.email ? ` · ${customer.email}` : ""}
-                              </span>
-                            </button>
-                          ))
-                        ) : (
-                          <p role="status" className="px-3 py-2 text-sm text-muted-foreground">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-8 w-full justify-between px-2 text-xs font-normal"
+                    aria-haspopup="listbox"
+                    aria-expanded={customerDropdownOpen}
+                    onClick={() => {
+                      setCustomerPhoneQuery("");
+                      setCustomerDropdownOpen((open) => !open);
+                    }}
+                  >
+                    <span className="truncate">
+                      {customers.find((customer) => customer.id === posCustomerId)?.name ??
+                        "Walk-in Customer"}
+                    </span>
+                    <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-60" />
+                  </Button>
+                  {customerDropdownOpen && (
+                    <div className="absolute left-0 right-0 top-full z-[60] mt-1 overflow-hidden rounded-md border border-border bg-card shadow-xl">
+                      <div className="relative border-b border-border p-2">
+                        <Search className="pointer-events-none absolute left-4 top-4 h-4 w-4 text-muted-foreground" />
+                        <Input
+                          id="customer-phone-search"
+                          value={customerPhoneQuery}
+                          onChange={(e) => setCustomerPhoneQuery(e.target.value)}
+                          placeholder="Search name or phone..."
+                          autoComplete="off"
+                          className="h-8 pl-8 text-xs"
+                          aria-label="Search customers by name or phone"
+                        />
+                      </div>
+                      <div role="listbox" aria-label="Customers" className="max-h-56 overflow-y-auto py-1">
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={!posCustomerId}
+                          onClick={() => {
+                            setPosCustomer(null);
+                            setCustomerPhoneQuery("");
+                            setCustomerDropdownOpen(false);
+                          }}
+                          className="w-full px-3 py-2 text-left text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                        >
+                          Walk-in Customer
+                        </button>
+                        {customerSuggestions.map((customer) => (
+                          <button
+                            key={customer.id}
+                            type="button"
+                            role="option"
+                            aria-selected={customer.id === posCustomerId}
+                            onClick={() => {
+                              setPosCustomer(customer.id);
+                              setCustomerPhoneQuery("");
+                              setCustomerDropdownOpen(false);
+                            }}
+                            className="flex w-full flex-col gap-1 px-3 py-2 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                          >
+                            <span className="flex w-full flex-wrap items-center justify-between gap-2">
+                              <span className="font-medium text-foreground">{customer.name}</span>
+                              <Badge variant={getCustomerType(customer) === "B2B" ? "default" : "secondary"}>
+                                {getCustomerType(customer)}
+                              </Badge>
+                            </span>
+                            <span className="text-xs text-muted-foreground">
+                              {customer.mobile}
+                              {customer.email ? ` · ${customer.email}` : ""}
+                            </span>
+                          </button>
+                        ))}
+                        {customerSuggestions.length === 0 && (
+                          <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
                             No customer found
                           </p>
                         )}
                       </div>
-                    )}
+                    </div>
+                  )}
                   </div>
                   <Button
                     type="button"
                     size="sm"
-                    className="h-10 shrink-0 px-3"
+                    className="h-8 shrink-0 px-2 text-xs"
                     onClick={() => {
                       setQuickCustType("B2C");
                       setQuickCustAttempted(false);
@@ -1320,120 +1602,73 @@ export default function PosBillingPage() {
                       setQuickCustOpen(true);
                     }}
                   >
-                    <UserPlus className="h-4 w-4" />
+                    <UserPlus className="h-3.5 w-3.5" />
                     Quick Add
                   </Button>
                 </div>
-                <Select
-                  value={posCustomerId || ""}
-                  onChange={(e) => setPosCustomer(e.target.value || null)}
-                >
-                  <option value="">Walk-in Customer</option>
-                  {customers
-                    .filter((c) => c.status === "ACTIVE")
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.mobile})
-                        {c.creditEnabled ? ` [Credit Limit: ${cur}${c.creditLimit}]` : ""}
-                      </option>
-                    ))}
-                </Select>
               </div>
 
-              <div className="flex items-center justify-between rounded-md border border-border px-3.5 py-2.5 text-[15px]">
-                <span className="font-medium">Inter-State Supply (IGST)</span>
-                <Switch checked={posIsInterState} onCheckedChange={setPosInterState} />
-              </div>
-
-              {/* Bill-level Discount */}
-              <div className="space-y-2">
-                <Label>
-                  Bill Discount (
-                  {!billDiscountRule.enabled
-                    ? "Disabled"
-                    : billDiscountRule.type === "PERCENT"
-                      ? `Maximum ${billDiscountRule.maxPercentage}%`
-                      : `Maximum ${cur}${billDiscountRule.maxFlatAmount}`}
-                  )
-                </Label>
-                <div className="flex gap-2">
-                  <Input
-                    type="text"
-                    inputMode={billDiscountRule.type === "PERCENT" ? "numeric" : "decimal"}
-                    maxLength={billDiscountRule.type === "PERCENT" ? 6 : 8}
-                    value={billDiscountRule.enabled ? billDiscountInput : ""}
-                    disabled={!billDiscountRule.enabled}
-                    aria-invalid={Boolean(billDiscountError)}
-                    onChange={(e) =>
-                      handleBillDiscountChange(e.target.value)
-                    }
-                    className={`tabular-nums ${
-                      billDiscountError ? "border-destructive" : ""
-                    }`}
-                  />
-                  <span className="flex w-20 items-center justify-center rounded-md border border-border bg-muted text-sm text-muted-foreground">
-                    {billDiscountRule.enabled
-                      ? billDiscountRule.type === "PERCENT" ? "%" : cur
-                      : "Off"}
-                  </span>
-                </div>
-                <p role="alert" className="h-5 overflow-hidden text-xs leading-5 text-destructive">
-                  {billDiscountError || " "}
-                </p>
-              </div>
-
-              {/* Totals Summary */}
-              <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-4 text-[15px] tabular-nums">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Taxable Amount</span>
-                  <span>{formatCurrency(totals.taxableTotal, cur)}</span>
-                </div>
-                <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
-                  <span>Total Discounts</span>
-                  <span>-{formatCurrency(totals.totalDiscount, cur)}</span>
-                </div>
-                {posIsInterState ? (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">IGST</span>
-                    <span>{formatCurrency(totals.igstTotal, cur)}</span>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex min-w-0 items-center justify-between gap-1 rounded-md border border-border px-2 py-1.5">
+                  <span className="text-[10px] font-medium leading-tight">Inter-State IGST</span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <span className={`text-[10px] font-semibold ${posIsInterState ? "text-primary" : "text-muted-foreground"}`}>
+                      {posIsInterState ? "On" : "Off"}
+                    </span>
+                    <Switch checked={posIsInterState} onCheckedChange={setPosInterState} />
                   </div>
-                ) : (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">CGST + SGST</span>
-                    <span>
-                      {formatCurrency(totals.cgstTotal, cur)} +{" "}
-                      {formatCurrency(totals.sgstTotal, cur)}
+                </div>
+
+                {/* Bill-level Discount */}
+                <div className="min-w-0 space-y-1">
+                  <Label className="block truncate text-[10px]">
+                    Bill Discount (
+                    {!billDiscountRule.enabled
+                      ? "Disabled"
+                      : billDiscountRule.type === "PERCENT"
+                        ? `Maximum ${billDiscountRule.maxPercentage}%`
+                        : `Maximum ${cur}${billDiscountRule.maxFlatAmount}`}
+                    )
+                  </Label>
+                  <div className="flex min-w-0 gap-1">
+                    <Input
+                      type="text"
+                      inputMode={billDiscountRule.type === "PERCENT" ? "numeric" : "decimal"}
+                      maxLength={billDiscountRule.type === "PERCENT" ? 6 : 8}
+                      value={billDiscountRule.enabled ? billDiscountInput : ""}
+                      disabled={!billDiscountRule.enabled}
+                      aria-invalid={Boolean(billDiscountError)}
+                      onChange={(e) =>
+                        handleBillDiscountChange(e.target.value)
+                      }
+                      className={`h-8 min-w-0 px-2 text-xs tabular-nums ${
+                        billDiscountError ? "border-destructive" : ""
+                      }`}
+                    />
+                    <span className="flex h-8 w-10 shrink-0 items-center justify-center rounded-md border border-border bg-muted text-[10px] text-muted-foreground">
+                      {billDiscountRule.enabled
+                        ? billDiscountRule.type === "PERCENT" ? "%" : cur
+                        : "Off"}
                     </span>
                   </div>
-                )}
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Gross Subtotal</span>
-                  <span>{formatCurrency(totals.grossSubtotal, cur)}</span>
-                </div>
-                {totals.roundOff !== 0 && (
-                  <div className="flex justify-between text-muted-foreground">
-                    <span>Round Off</span>
-                    <span>{formatCurrency(totals.roundOff, cur)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between border-t border-border pt-2.5 text-xl font-bold text-foreground">
-                  <span>Grand Total</span>
-                  <span>{formatCurrency(totals.grandTotal, cur)}</span>
+                  <p role="alert" className="h-4 overflow-hidden text-[10px] leading-4 text-destructive">
+                    {billDiscountError || " "}
+                  </p>
                 </div>
               </div>
 
               {/* Payment Method */}
-              <div className="space-y-2.5">
-                <Label>Payment Method</Label>
-                <div className="grid grid-cols-3 gap-2">
-                  {settings.enabledPaymentMethods.map((method) => {
+              <div className="space-y-1.5">
+                <Label className="text-xs">Payment Method</Label>
+                <div className="grid grid-cols-3 gap-1">
+                  {availablePaymentMethods.map((method) => {
                     const active = paymentMethod === method;
                     return (
                       <button
                         key={method}
                         type="button"
                         onClick={() => setPaymentMethod(method)}
-                        className={`rounded-md border px-2.5 py-2.5 text-sm font-semibold transition-colors ${
+                        className={`h-8 min-w-0 whitespace-nowrap rounded-md border px-1 py-1 text-[9px] font-semibold transition-colors ${
                           active
                             ? "border-primary bg-primary text-primary-foreground"
                             : "border-border bg-background hover:bg-accent"
@@ -1446,88 +1681,77 @@ export default function PosBillingPage() {
                 </div>
 
                 {paymentMethod === "CASH" && (
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    <div className="space-y-1.5">
-                      <Label>Cash Tendered ({cur})</Label>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Cash Tendered ({cur})</Label>
                       <Input
                         type="number"
+                        className="h-8"
                         value={amountTendered}
                         onChange={(e) => setAmountTendered(e.target.value)}
                       />
                     </div>
-                    <div className="space-y-1.5">
-                      <Label>Change Due</Label>
-                      <div className="flex h-10 items-center rounded-md border border-border bg-muted/40 px-3.5 text-base font-bold tabular-nums">
+                    <div className="space-y-1">
+                      <Label className="text-xs">Change Due</Label>
+                      <div className="flex h-8 items-center rounded-md border border-border bg-muted/40 px-2.5 text-sm font-bold tabular-nums">
                         {formatCurrency(cashChange, cur)}
                       </div>
                     </div>
                   </div>
                 )}
 
-                {(paymentMethod === "UPI" ||
-                  paymentMethod === "GOOGLE_PAY" ||
-                  paymentMethod === "PHONEPE" ||
-                  paymentMethod === "CARD") && (
-                  <div className="space-y-1.5 pt-1">
-                    <Label>Manual Transaction / UTR Reference</Label>
-                    <Input
-                      value={paymentReference}
-                      onChange={(e) => setPaymentReference(e.target.value)}
-                      placeholder="e.g., UPI Ref / Last 4 digits (Manual Verification)"
-                    />
-                  </div>
-                )}
-
                 {paymentMethod === "SPLIT" && (
-                  <div className="space-y-2.5 rounded-md border border-border p-3 text-sm">
+                  <div className="space-y-1.5 rounded-md border border-border p-2 text-xs">
                     <p className="font-semibold">Split Payment Breakdown</p>
-                    {splitPayments.map((sp, idx) => (
-                      <div key={idx} className="flex gap-2">
-                        <Select
-                          value={sp.method}
-                          onChange={(e) =>
-                            setSplitPayments((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? {
-                                      ...item,
-                                      method: e.target.value as SplitPaymentDetail["method"],
-                                    }
-                                  : item
+                    <div className="grid grid-cols-2 gap-2">
+                      {splitPayments.map((sp, idx) => (
+                        <div key={idx} className="flex min-w-0 gap-1.5">
+                          <Select
+                            value={sp.method}
+                            onChange={(e) =>
+                              setSplitPayments((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        method: e.target.value as SplitPaymentDetail["method"],
+                                      }
+                                    : item
+                                )
                               )
-                            )
-                          }
-                          className="h-9 w-36 text-sm"
-                        >
-                          <option value="CASH">Cash</option>
-                          <option value="UPI">UPI</option>
-                          <option value="GOOGLE_PAY">Google Pay</option>
-                          <option value="PHONEPE">PhonePe</option>
-                          <option value="CARD">Card</option>
-                        </Select>
-                        <Input
-                          type="number"
-                          className="h-9 text-sm"
-                          value={sp.amount}
-                          onChange={(e) =>
-                            setSplitPayments((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, amount: Number(e.target.value) } : item
+                            }
+                            className="h-8 min-w-0 flex-1 px-1 text-[10px]"
+                          >
+                            <option value="CASH">Cash</option>
+                            <option value="UPI">UPI</option>
+                            <option value="GOOGLE_PAY">Google Pay</option>
+                            <option value="PHONEPE">PhonePe</option>
+                            <option value="CARD">Card</option>
+                          </Select>
+                          <Input
+                            type="number"
+                            className="h-8 w-20 shrink-0 text-xs"
+                            value={sp.amount}
+                            onChange={(e) =>
+                              setSplitPayments((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, amount: Number(e.target.value) } : item
+                                )
                               )
-                            )
-                          }
-                        />
-                      </div>
-                    ))}
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3 pt-1">
+              <div className="grid grid-cols-2 gap-2 pt-1">
                 <Button
                   type="button"
                   variant="outline"
-                  size="lg"
+                  size="sm"
                   onClick={() => setHoldModalOpen(true)}
                   disabled={posCart.length === 0}
                 >
@@ -1537,7 +1761,7 @@ export default function PosBillingPage() {
                 <Button
                   type="button"
                   variant="success"
-                  size="lg"
+                  size="sm"
                   onClick={() => void handleCompleteSale()}
                   isLoading={isSubmittingSale}
                   disabled={

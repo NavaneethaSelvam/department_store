@@ -575,6 +575,25 @@ test("POS Zustand store supports cart mutations, hold/resume, split payments, re
     idempotencyKey: "fe-ret-overqty",
   });
   assert.equal(badReturn.ok, false);
+
+  const validReturn = store.processSalesReturn({
+    invoiceId: inv.id,
+    reason: "Customer return",
+    items: [
+      {
+        sellableKey: inv.items[0].sellableKey,
+        quantity: 1,
+        condition: "SELLABLE",
+      },
+    ],
+    refundMethod: "UPI",
+    authorizedBy: manager.name,
+    idempotencyKey: "fe-ret-valid",
+  });
+  assert.equal(validReturn.ok, true);
+  assert.equal(validReturn.data?.refund?.amount, validReturn.data?.totalRefundAmount);
+  assert.equal(validReturn.data?.refund?.refundMethod, "UPI");
+  assert.equal(validReturn.data?.status, "REFUNDED");
 });
 
 test("Frontend API endpoint registry sends expected Member 2 routes and surfaces 401/403/503 errors cleanly", async () => {

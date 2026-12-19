@@ -51,6 +51,17 @@ export function Topbar({ sidebarOpen, onMenuClick }: TopbarProps) {
   const [searchFocused, setSearchFocused] = React.useState(false);
   const [notifOpen, setNotifOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
+  const notifRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!notifOpen) return;
+    const closeOnOutsideAction = (event: PointerEvent) => {
+      if (notifRef.current?.contains(event.target as Node)) return;
+      setNotifOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOnOutsideAction);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideAction);
+  }, [notifOpen]);
 
   const sellables = React.useMemo(
     () => getSellableItems(products),
@@ -278,7 +289,7 @@ export function Topbar({ sidebarOpen, onMenuClick }: TopbarProps) {
         </button>
 
         {/* Notifications */}
-        <div className="relative">
+        <div ref={notifRef} className="relative">
           <button
             type="button"
             onClick={() => {

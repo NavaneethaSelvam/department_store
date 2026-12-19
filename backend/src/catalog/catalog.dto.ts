@@ -543,6 +543,14 @@ export class ImportProductRowDto {
   @IsString()
   barcode?: string;
 
+  @IsOptional()
+  @IsIn(['CODE128', 'EAN13', 'EAN8'])
+  barcodeType?: 'CODE128' | 'EAN13' | 'EAN8';
+
+  @IsOptional()
+  @IsString()
+  subcategoryName?: string;
+
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
@@ -578,6 +586,42 @@ export class ImportProductRowDto {
   @Min(0)
   @IsOptional()
   minStock?: number;
+
+  @Type(() => Number)
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
+  individualWeight?: number;
+
+  @IsOptional()
+  @IsString()
+  weightUnit?: string;
+
+  @IsOptional()
+  @IsString()
+  imageUrl?: string;
+
+  @IsOptional()
+  @IsIn(['ACTIVE', 'INACTIVE'])
+  status?: 'ACTIVE' | 'INACTIVE';
+
+  @IsOptional()
+  @IsBoolean()
+  expiryTracking?: boolean;
+
+  @IsOptional()
+  @IsString()
+  expiryDate?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  hasVariants?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProductVariantInputDto)
+  variants?: ProductVariantInputDto[];
 }
 
 export class ImportProductsDto {

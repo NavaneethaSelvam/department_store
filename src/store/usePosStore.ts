@@ -19,6 +19,7 @@ import {
   PaymentMethod,
   PermissionKey,
   Product,
+  ProductImportRow,
   PurchaseOrder,
   PurchaseStatus,
   ReturnCondition,
@@ -168,23 +169,11 @@ interface PosState {
   bulkUpdatePrices: (
     updates: { productId: string; variantId?: string; purchasePrice: number; sellingPrice: number; mrp: number }[]
   ) => ActionResult;
-  importProductsBatch: (
-    rows: {
-      name: string;
-      categoryName: string;
-      brandName: string;
-      hsnCode: string;
-      sku: string;
-      barcode?: string;
-      purchasePrice: number;
-      sellingPrice: number;
-      mrp: number;
-      gstRate: number;
-      unit: string;
-      openingStock: number;
-      minStock: number;
-    }[]
-  ) => ActionResult<{ imported: number; skipped: number; errors: string[] }>;
+  importProductsBatch: (rows: ProductImportRow[]) => ActionResult<{
+    imported: number;
+    skipped: number;
+    errors: string[];
+  }>;
 
   // Barcodes & Printing
   assignOrRegenerateBarcode: (params: {
@@ -1016,25 +1005,58 @@ export const usePosStore = create<PosState>()(
             return;
           }
 
+          const subcategory = row.subcategoryName
+            ? cat.subcategories.find(
+                (item) => item.name.toLowerCase() === row.subcategoryName?.trim().toLowerCase()
+              )
+            : undefined;
+          if (row.subcategoryName && !subcategory) {
+            skipped++;
+            errors.push(`Row ${idx + 2}: Subcategory "${row.subcategoryName}" was not found`);
+            return;
+          }
+
+          const variants = (row.variants ?? []).map((variant) => ({
+            ...variant,
+            id: generateId("VAR"),
+            productId: "",
+            barcode: variant.barcode ?? "",
+            barcodeType: variant.barcodeType ?? "CODE128",
+            individualWeight: variant.individualWeight,
+            purchasePrice: variant.purchasePrice,
+            sellingPrice: variant.sellingPrice,
+            mrp: variant.mrp,
+            currentStock: variant.currentStock ?? 0,
+            damagedStock: 0,
+            expiredStock: 0,
+            minStock: variant.minStock ?? row.minStock ?? 0,
+            status: variant.status ?? "ACTIVE",
+          }));
+
           const res = get().saveProduct({
             name: row.name,
             categoryId: cat.id,
+            subcategoryId: subcategory?.id,
             brandId: brand.id,
-            hsnCode: row.hsnCode || "21069099",
+            hsnCode: row.hsnCode,
             sku: row.sku,
             barcode: row.barcode || "",
-            barcodeType: "CODE128",
-            purchasePrice: Number(row.purchasePrice) || 0,
-            sellingPrice: Number(row.sellingPrice) || 1,
-            mrp: Number(row.mrp) || Number(row.sellingPrice) || 1,
-            gstRate: Number(row.gstRate) || 0,
+            barcodeType: row.barcodeType ?? "CODE128",
+            purchasePrice: row.purchasePrice,
+            sellingPrice: row.sellingPrice,
+            mrp: row.mrp,
+            individualWeight: row.individualWeight,
+            weightUnit: row.weightUnit,
+            gstRate: row.gstRate,
             unit: row.unit || "Piece",
-            openingStock: Number(row.openingStock) || 0,
-            minStock: Number(row.minStock) || 10,
-            status: "ACTIVE",
-            expiryTracking: false,
-            hasVariants: false,
-            variants: [],
+            openingStock: row.openingStock ?? 0,
+            minStock: row.minStock ?? 10,
+            imageUrl: row.imageUrl,
+            status: row.status ?? "ACTIVE",
+            expiryTracking: row.expiryTracking ?? false,
+            expiryDate: row.expiryDate,
+            hasVariants: row.hasVariants ?? variants.length > 0,
+            variants,
           });
 
           if (res.ok) {
@@ -2260,6 +2282,14 @@ export const usePosStore = create<PosState>()(
           items: returnItemsComputed,
           totalRefundAmount,
           refundMethod,
+          refund: {
+            id: generateId("RRF"),
+            refundMethod,
+            amount: totalRefundAmount,
+            refundedBy: user?.name || "Staff",
+            refundedAt: now,
+          },
+          status: "REFUNDED",
           reason,
           authorizedBy,
           processedBy: user?.name || "Staff",

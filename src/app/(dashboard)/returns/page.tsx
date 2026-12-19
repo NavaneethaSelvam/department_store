@@ -279,8 +279,11 @@ export default function SalesReturnsPage() {
       cell: ({ row }) => (
         <div className="space-y-1">
           <span className="font-bold tabular-nums">
-            {formatCurrency(row.original.totalRefundAmount, cur)}
+            {formatCurrency(row.original.refund?.amount ?? row.original.totalRefundAmount, cur)}
           </span>
+          <div className="text-xs text-muted-foreground">
+            {refundMethodLabel(row.original.refund?.refundMethod ?? row.original.refundMethod)}
+          </div>
           {row.original.status && (
             <div>
               <Badge
@@ -331,6 +334,15 @@ export default function SalesReturnsPage() {
     if (!method) return "Pending";
     if (method === "CREDIT_ADJUSTMENT") return "Credit Adjustment";
     return PAYMENT_METHOD_LABELS[method as PaymentMethod] || method;
+  };
+
+  const handlePrintReturnInvoice = () => {
+    document.body.classList.add("invoice-print-active");
+    try {
+      window.print();
+    } finally {
+      document.body.classList.remove("invoice-print-active");
+    }
   };
 
   return (
@@ -537,13 +549,13 @@ export default function SalesReturnsPage() {
         <Modal
           open={Boolean(receiptReturn)}
           onClose={() => setReceiptReturn(null)}
-          title={`Sales Return Receipt — ${receiptReturn?.returnNumber || ""}`}
+          title={`Return Invoice — ${receiptReturn?.returnNumber || ""}`}
           size="md"
           footer={
             <div className="flex gap-2 no-print">
-              <Button variant="outline" size="sm" onClick={() => window.print()}>
+              <Button variant="outline" size="sm" onClick={handlePrintReturnInvoice}>
                 <Printer className="h-3.5 w-3.5" />
-                Print Receipt
+                Print Return Invoice
               </Button>
               <Button size="sm" onClick={() => setReceiptReturn(null)}>
                 Close
@@ -552,10 +564,13 @@ export default function SalesReturnsPage() {
           }
         >
           {receiptReturn && (
-            <div className="space-y-3 rounded-md border border-slate-300 bg-white p-5 text-sm text-slate-900">
+            <div
+              className="invoice-print-root mx-auto w-full max-w-3xl space-y-3 rounded-md border border-slate-300 bg-white p-5 text-sm text-slate-900 print:border-none print:shadow-none"
+              data-print-layout="A4"
+            >
               <div className="border-b border-slate-200 pb-2 text-center">
                 <p className="text-base font-bold uppercase">{settings.storeName}</p>
-                <p className="font-semibold text-blue-900">SALES RETURN &amp; REFUND RECEIPT</p>
+                <p className="font-semibold text-blue-900">RETURN INVOICE &amp; REFUND RECEIPT</p>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <p>
@@ -579,11 +594,38 @@ export default function SalesReturnsPage() {
                   </div>
                 ))}
               </div>
-              <div className="flex justify-between text-base font-bold">
-                <span>
-                  Refund via {refundMethodLabel(receiptReturn.refundMethod)}
-                </span>
-                <span>{formatCurrency(receiptReturn.totalRefundAmount, cur)}</span>
+              <div className="space-y-1.5 rounded-md bg-slate-50 p-3">
+                <div className="flex justify-between">
+                  <span>{receiptReturn.refund ? "Amount Refunded" : "Expected Refund Amount"}</span>
+                  <strong className="tabular-nums">
+                    {formatCurrency(
+                      receiptReturn.refund?.amount ?? receiptReturn.totalRefundAmount,
+                      cur
+                    )}
+                  </strong>
+                </div>
+                <div className="flex justify-between">
+                  <span>Refund Payment Mode</span>
+                  <strong>
+                    {refundMethodLabel(
+                      receiptReturn.refund?.refundMethod ?? receiptReturn.refundMethod
+                    )}
+                  </strong>
+                </div>
+                {receiptReturn.refund?.referenceNumber && (
+                  <div className="flex justify-between gap-3">
+                    <span>Payment Reference</span>
+                    <strong className="break-all text-right">
+                      {receiptReturn.refund.referenceNumber}
+                    </strong>
+                  </div>
+                )}
+                {receiptReturn.refund?.refundedAt && (
+                  <div className="flex justify-between">
+                    <span>Refunded At</span>
+                    <strong>{formatDateTime(receiptReturn.refund.refundedAt)}</strong>
+                  </div>
+                )}
               </div>
               <p className="text-xs text-slate-600">
                 Reason: {receiptReturn.reason} · Authorized by:{" "}

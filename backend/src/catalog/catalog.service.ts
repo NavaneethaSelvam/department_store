@@ -1007,16 +1007,43 @@ export class CatalogService implements ProductCatalogPort {
       const r = dto.rows[idx];
       try {
         await this.db.transaction(async (m) => {
+          if (r.hasVariants && (!r.variants || r.variants.length === 0)) {
+            throw new BadRequestException('At least one variant is required when Has Variants is enabled');
+          }
+          if (!r.hasVariants && r.variants?.length) {
+            throw new BadRequestException('Variant rows require Has Variants to be enabled');
+          }
+          if (r.mrp < r.sellingPrice) {
+            throw new BadRequestException('MRP cannot be less than Selling Price');
+          }
+
           const catName = text(r.categoryName, 'General');
           let catRows = await m.query(
-            'SELECT id FROM categories WHERE LOWER(name) = LOWER($1) LIMIT 1',
+            'SELECT id, subcategories FROM categories WHERE LOWER(name) = LOWER($1) LIMIT 1',
             [catName],
           );
           if (!catRows[0]) {
             catRows = await m.query(
-              `INSERT INTO categories (id, name, status) VALUES ($1, $2, 'ACTIVE') RETURNING id`,
+              `INSERT INTO categories (id, name, status) VALUES ($1, $2, 'ACTIVE') RETURNING id, subcategories`,
               [id('CAT'), catName],
             );
+          }
+
+          let subcategoryId: string | null = null;
+          const subcategoryName = text(r.subcategoryName);
+          if (subcategoryName) {
+            const subcategories = Array.isArray(catRows[0].subcategories)
+              ? catRows[0].subcategories
+              : [];
+            const subcategory = subcategories.find(
+              (item: Row) => text(item.name).toLowerCase() === subcategoryName.toLowerCase(),
+            );
+            if (!subcategory) {
+              throw new BadRequestException(
+                `Subcategory "${subcategoryName}" was not found in category "${catName}"`,
+              );
+            }
+            subcategoryId = String(subcategory.id);
           }
 
           const brandName = text(r.brandName, 'Generic');
@@ -1035,40 +1062,95 @@ export class CatalogService implements ProductCatalogPort {
           const barcode = text(r.barcode) || this.generateInternalBarcode();
           await this.ensureUniqueSkuAndBarcode(m, sku, barcode);
 
-          if (r.mrp < r.sellingPrice) {
-            throw new BadRequestException('MRP cannot be less than Selling Price');
-          }
-
           const prodId = id('PRD');
+          const hasVariants = Boolean(r.hasVariants);
           await m.query(
             `INSERT INTO products (
-               id, name, category_id, brand_id, hsn_code, sku, barcode, barcode_type,
-               purchase_price, selling_price, mrp, gst_rate, unit, min_stock, status, has_variants
-             ) VALUES ($1,$2,$3,$4,$5,$6,$7,'CODE128',$8,$9,$10,$11,$12,$13,'ACTIVE',false)`,
+               id, name, category_id, subcategory_id, brand_id, hsn_code, sku, barcode, barcode_type,
+               purchase_price, selling_price, mrp, gst_rate, unit, min_stock, image_url, status,
+               expiry_tracking, expiry_date, has_variants, individual_weight, weight_unit
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
             [
               prodId,
               text(r.name),
               catRows[0].id,
+              subcategoryId,
               brandRows[0].id,
               text(r.hsnCode, '21069099'),
               sku,
               barcode,
+              r.barcodeType ?? 'CODE128',
               money(r.purchasePrice),
               money(r.sellingPrice),
               money(r.mrp),
               money(r.gstRate),
               text(r.unit, 'Piece'),
               Number(r.minStock ?? 10),
+              text(r.imageUrl) || null,
+              r.status ?? 'ACTIVE',
+              Boolean(r.expiryTracking),
+              r.expiryTracking && r.expiryDate ? r.expiryDate : null,
+              hasVariants,
+              r.individualWeight ?? null,
+              text(r.weightUnit) || null,
             ],
           );
 
-          await this.inventory.ensureStockRecord(m, {
-            productId: prodId,
-            variantId: null,
-            openingStock: Number(r.openingStock ?? 0),
-            actor,
-            reference: sku,
-          });
+          if (hasVariants && r.variants) {
+            for (const v of r.variants) {
+              this.validateVariantInput(v);
+              const variantUnit = text(r.unit) || text(v.unit);
+              const weightUnit = text(v.weightUnit) || text(v.unit) || variantUnit;
+              const varId = id('VAR');
+              const variantSku = text(v.sku);
+              const variantBarcode = text(v.barcode) || this.generateInternalBarcode();
+              await this.ensureUniqueSkuAndBarcode(m, variantSku, variantBarcode);
+              await m.query(
+                `INSERT INTO product_variants (
+                   id, product_id, sku, barcode, barcode_type, size, weight, color, packaging_qty,
+                   purchase_price, selling_price, mrp, min_stock, status,
+                   individual_weight, weight_unit, unit, gst_rate, pack_quantity, variant_name
+                 ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+                [
+                  varId,
+                  prodId,
+                  variantSku,
+                  variantBarcode,
+                  v.barcodeType ?? 'CODE128',
+                  v.size?.trim() || null,
+                  v.weight?.trim() || this.formatVariantWeight(v.individualWeight, weightUnit) || null,
+                  v.color?.trim() || null,
+                  v.packagingQty?.trim() || null,
+                  money(v.purchasePrice),
+                  money(v.sellingPrice),
+                  money(v.mrp),
+                  Number(v.minStock ?? r.minStock ?? 0),
+                  v.status ?? 'ACTIVE',
+                  v.individualWeight ?? null,
+                  this.storedWeightUnit(weightUnit),
+                  variantUnit,
+                  money(v.gstRate ?? r.gstRate),
+                  v.packQuantity ?? null,
+                  this.formatVariantName({ ...v, sku: variantSku, unit: variantUnit, weightUnit }),
+                ],
+              );
+              await this.inventory.ensureStockRecord(m, {
+                productId: prodId,
+                variantId: varId,
+                openingStock: Number(v.currentStock ?? 0),
+                actor,
+                reference: sku,
+              });
+            }
+          } else {
+            await this.inventory.ensureStockRecord(m, {
+              productId: prodId,
+              variantId: null,
+              openingStock: Number(r.openingStock ?? 0),
+              actor,
+              reference: sku,
+            });
+          }
         });
         imported += 1;
       } catch (err) {

@@ -104,7 +104,7 @@ export class DashboardService {
            GROUP BY si.sellable_key
            HAVING COALESCE(SUM(si.quantity - si.returned_qty), 0) > 0
            ORDER BY SUM(si.line_total) DESC
-           LIMIT 5`,
+           LIMIT 10`,
         ),
         this.inventory.getDashboardInventorySummary(),
       ]);
